@@ -315,28 +315,58 @@ def test_client_allocate_eip_params():
                       "instance_id": "i-eip123"}, "y")
     with patch.object(c, "_common", return_value=json.dumps(
             {"AllocationId": NEW_ALLOC, "EipAddress": NEW_IP})) as m:
-        out = c.allocate_eip(bandwidth=5)
+        out = c.allocate_eip(bandwidth=1000)
     assert out == {"allocation_id": NEW_ALLOC, "ip": NEW_IP}
     domain, version, action, region, params = m.call_args.args
     assert domain == "vpc.cn-hongkong.aliyuncs.com"
     assert version == "2016-04-28" and action == "AllocateEipAddress"
     assert params["InternetChargeType"] == "PayByTraffic"
     assert params["InstanceChargeType"] == "PostPaid"
-    assert params["Bandwidth"] == "5"
+    # 先试 5000（账号能接受多高就用多高）。
+    assert params["Bandwidth"] == "5000"
 
 
-def test_client_allocate_eip_clamps_bandwidth_to_pay_by_traffic_max():
-    # 旧 EIP 在共享带宽包里时读到的是包的带宽（如 1000），按流量计费
-    # 只允许 1~200，直接传会报 OperationFailed.SaleValidate，钳到 200。
+def test_client_allocate_eip_falls_back_on_sale_validate():
+    # 5000 报 SaleValidate → 2000 报 SaleValidate → 1000 报
+    # SaleValidate → 200 成功。
     c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
                       "instance_id": "i-eip123"}, "y")
-    with patch.object(c, "_common", return_value=json.dumps(
-            {"AllocationId": NEW_ALLOC, "EipAddress": NEW_IP})) as m:
+
+    def _fail_then_ok(*args):
+        bw = args[4]["Bandwidth"]
+        if bw in ("5000", "2000", "1000"):
+            raise Exception(
+                "HTTP Status: 400 Error:OperationFailed.SaleValidate "
+                "Validate sale condition with subArticle failed")
+        return json.dumps({"AllocationId": NEW_ALLOC, "EipAddress": NEW_IP})
+
+    with patch.object(c, "_common", side_effect=_fail_then_ok) as m:
         out = c.allocate_eip(bandwidth=1000)
     assert out == {"allocation_id": NEW_ALLOC, "ip": NEW_IP}
-    _, _, action, _, params = m.call_args.args
-    assert action == "AllocateEipAddress"
-    assert params["Bandwidth"] == "200"
+    assert [call.args[4]["Bandwidth"] for call in m.call_args_list] == [
+        "5000", "2000", "1000", "200"]
+
+
+def test_client_allocate_eip_raises_non_sale_validate_immediately():
+    # 不是 SaleValidate 的错不重试，直接抛，只调一次。
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+    with patch.object(c, "_common",
+                      side_effect=Exception("HTTP Status: 403 Forbidden")) as m:
+        with pytest.raises(AliyunError):
+            c.allocate_eip(bandwidth=1000)
+    assert m.call_count == 1
+
+
+def test_client_allocate_eip_all_sale_validate_fails():
+    # 5000、2000、1000、200 都报 SaleValidate：抛错，只调四次。
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+    with patch.object(c, "_common", side_effect=Exception(
+            "HTTP Status: 400 Error:OperationFailed.SaleValidate")) as m:
+        with pytest.raises(AliyunError):
+            c.allocate_eip(bandwidth=1000)
+    assert m.call_count == 4
 
 
 def test_client_describe_eip_parses():
@@ -484,14 +514,30 @@ def test_wait_eip_unassociated_raises_on_timeout():
             c.wait_eip_unassociated(timeout=2.0, interval=2.0)
 
 
-def test_client_set_eip_bandwidth_clamps_to_pay_by_traffic_max():
-    # 设带宽也一样：旧 EIP 在共享带宽包里时带宽是包的带宽（如 1000），
-    # 按流量计费只允许 1~200，直接传会报 SaleValidate，钳到 200。
+def test_client_set_eip_bandwidth_tries_5000_first():
+    # 设带宽也按 5000 → 2000 → 1000 → 200 依次试；5000 能过就用 5000。
     c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
                       "instance_id": "i-eip123"}, "y")
     with patch.object(c, "_common", return_value=json.dumps({})) as m:
         c.set_eip_bandwidth(NEW_ALLOC, 1000)
     _, _, action, _, params = m.call_args.args
     assert action == "ModifyEipAddressAttribute"
-    assert params["Bandwidth"] == "200"
+    assert params["Bandwidth"] == "5000"
     assert params["AllocationId"] == NEW_ALLOC
+
+
+def test_client_set_eip_bandwidth_falls_back_on_sale_validate():
+    # 5000 报 SaleValidate → 2000 成功，只调两次。
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+
+    def _fail_then_ok(*args):
+        if args[4]["Bandwidth"] == "5000":
+            raise Exception(
+                "HTTP Status: 400 Error:OperationFailed.SaleValidate")
+        return json.dumps({})
+
+    with patch.object(c, "_common", side_effect=_fail_then_ok) as m:
+        c.set_eip_bandwidth(NEW_ALLOC, 1000)
+    assert [call.args[4]["Bandwidth"] for call in m.call_args_list] == [
+        "5000", "2000"]

@@ -59,6 +59,11 @@ ECS_VERSION = "2014-05-26"
 SWAS_VERSION = "2020-06-01"
 # 弹性公网 IP（VPC）：区域端点 vpc.<region>.aliyuncs.com，2016-04-28。
 VPC_VERSION = "2016-04-28"
+# 换 EIP 时新 EIP 的带宽按 5000 → 2000 → 1000 → 200 依次尝试：
+# 账号能接受多高就用多高，报 SaleValidate 就降一档再试，
+# 200 是按流量计费的上限、最后的保底。进共享带宽包后实际
+# 带宽仍由包决定，单 EIP 带宽不重要。
+EIP_BANDWIDTH_TRIES = (5000, 2000, 1000, 200)
 
 
 def _vpc_domain(region: str) -> str:
@@ -351,27 +356,43 @@ class AliyunClient:
 
     def allocate_eip(self, bandwidth: int | None = None) -> dict:
         """申请一个新 EIP（按量付费、按流量计费）。返回
-        {"allocation_id", "ip"}。bandwidth 给了就按旧 EIP 的带宽申请，
-        不给用接口默认值（5 Mbit/s）。
-        按流量计费时带宽只允许 1~200 Mbit/s；旧 EIP 在共享带宽包里时
-        这里读到的是包的带宽（如 1000），直接传会报
-        OperationFailed.SaleValidate，所以钳到 200。反正新 EIP 随后
-        会加进同一个共享带宽包，包的带宽说了算，单 EIP 带宽不重要。"""
+        {"allocation_id", "ip"}。带宽按 5000 → 2000 → 1000 → 200 依次尝试，
+        账号能接受多高就用多高；报 SaleValidate 就降一档再试。
+        bandwidth 参数保留兼容，不再决定带宽（旧 EIP 在共享带宽包里时
+        读到的是包的带宽，分不出单 EIP 是 200 还是 1000）。"""
         import json
-        params: dict = {"RegionId": self.region,
-                        "InstanceChargeType": "PostPaid",
-                        "InternetChargeType": "PayByTraffic"}
-        if bandwidth:
-            params["Bandwidth"] = str(min(int(bandwidth), 200))
-        try:
+
+        def _do(bw: int):
+            params: dict = {"RegionId": self.region,
+                            "InstanceChargeType": "PostPaid",
+                            "InternetChargeType": "PayByTraffic",
+                            "Bandwidth": str(bw)}
             raw = self._common(_vpc_domain(self.region), VPC_VERSION,
                                "AllocateEipAddress", self.region, params)
             data = json.loads(raw)
-        except Exception as exc:
-            raise AliyunError(f"申请 EIP 失败：{brief_error(exc)}") from exc
-        if not data.get("AllocationId") or not data.get("EipAddress"):
-            raise AliyunError("申请 EIP 失败：阿里云未返回 EIP 信息")
-        return {"allocation_id": data["AllocationId"], "ip": data["EipAddress"]}
+            if not data.get("AllocationId") or not data.get("EipAddress"):
+                raise AliyunError("申请 EIP 失败：阿里云未返回 EIP 信息")
+            return {"allocation_id": data["AllocationId"],
+                    "ip": data["EipAddress"]}
+
+        return self._call_with_bandwidth_fallback("申请 EIP", _do)
+
+    def _call_with_bandwidth_fallback(self, label: str, call):
+        """用 5000 → 2000 → 1000 → 200 依次试带宽调用 call(bw)：第一次成功
+        就返回；报 SaleValidate 降一档再试；其它错误直接抛。"""
+        last_exc: Exception | None = None
+        for bw in EIP_BANDWIDTH_TRIES:
+            try:
+                return call(bw)
+            except AliyunError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if "SaleValidate" not in str(exc):
+                    raise AliyunError(
+                        f"{label}失败：{brief_error(exc)}") from exc
+                last_exc = exc
+        raise AliyunError(
+            f"{label}失败：{brief_error(last_exc)}") from last_exc
 
     def unassociate_eip(self, allocation_id: str, instance_id: str) -> None:
         """解绑 EIP（不释放，只断开与实例的关联）。"""
@@ -416,18 +437,16 @@ class AliyunClient:
             raise AliyunError(f"绑定 EIP 失败：{brief_error(exc)}") from exc
 
     def set_eip_bandwidth(self, allocation_id: str, bandwidth: int) -> None:
-        """改 EIP 峰值带宽（换 EIP 时把新 EIP 的带宽设成和旧 EIP 一致）。
-        按流量计费时带宽只允许 1~200 Mbit/s；旧 EIP 在共享带宽包里时
-        读到的是包的带宽（如 1000），直接传会报 SaleValidate，钳到 200。
-        新 EIP 随后会加进同一个共享带宽包，包的带宽说了算。"""
-        try:
+        """改 EIP 峰值带宽。带宽按 5000 → 2000 → 1000 → 200 依次尝试，
+        账号能接受多高就用多高；报 SaleValidate 就降一档再试。
+        bandwidth 参数保留兼容，不再决定带宽。"""
+        def _do(bw: int):
             self._common(_vpc_domain(self.region), VPC_VERSION,
                          "ModifyEipAddressAttribute", self.region,
                          {"RegionId": self.region,
                           "AllocationId": allocation_id,
-                          "Bandwidth": str(min(int(bandwidth), 200))})
-        except Exception as exc:
-            raise AliyunError(f"设置 EIP 带宽失败：{brief_error(exc)}") from exc
+                          "Bandwidth": str(bw)})
+        self._call_with_bandwidth_fallback("设置 EIP 带宽", _do)
 
     def add_eip_to_bandwidth_package(self, bandwidth_package_id: str,
                                      allocation_id: str) -> None:
