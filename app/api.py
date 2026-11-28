@@ -1199,6 +1199,9 @@ def replace_eip(aid: int, _: bool = Depends(_admin_required)):
         # ② 解绑旧 EIP
         client.unassociate_eip(old_alloc, iid)
         state["old_unassociated"] = True
+        # 解绑是异步的：接口返回成功时实例可能仍显示已绑定，紧接着绑
+        # 新 EIP 会报 InvalidAssociation.Duplicated；等解绑真正生效。
+        client.wait_eip_unassociated()
         # ③ 绑定新 EIP
         client.associate_eip(new_alloc, iid)
         state["new_associated"] = True

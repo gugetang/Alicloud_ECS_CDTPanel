@@ -385,6 +385,24 @@ class AliyunClient:
         except Exception as exc:
             raise AliyunError(f"解绑 EIP 失败：{brief_error(exc)}") from exc
 
+    def wait_eip_unassociated(self, timeout: float = 60.0,
+                              interval: float = 2.0) -> None:
+        """等旧 EIP 解绑真正生效：UnassociateEipAddress 是异步的，接口
+        返回成功时实例可能仍显示已绑定，紧接着绑新 EIP 会报
+        InvalidAssociation.Duplicated。轮询查实例上是否还挂 EIP，
+        直到不挂为止；超时抛错，调用方回滚。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if self.describe_eip_for_instance() is None:
+                    return
+            except Exception:  # noqa: BLE001
+                pass  # 查询失败当作仍未解绑，继续等
+            if time.monotonic() >= deadline:
+                raise AliyunError(
+                    f"解绑旧 EIP 后 {timeout:.0f} 秒实例仍显示已绑定，超时")
+            time.sleep(interval)
+
     def associate_eip(self, allocation_id: str, instance_id: str) -> None:
         """把 EIP 绑到实例上。"""
         try:

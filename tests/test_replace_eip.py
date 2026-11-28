@@ -62,6 +62,10 @@ class FakeAliyun:
     def unassociate_eip(self, allocation_id, instance_id):
         FakeAliyun.calls.append(("unassociate", allocation_id))
 
+    def wait_eip_unassociated(self, timeout=60.0, interval=2.0):
+        # 假客户端解绑是即时的：只记录调用，不真的轮询
+        FakeAliyun.calls.append(("wait_unassociated",))
+
     def associate_eip(self, allocation_id, instance_id):
         FakeAliyun.calls.append(("associate", allocation_id))
         if FakeAliyun.fail_on == "associate" and allocation_id == NEW_ALLOC:
@@ -160,9 +164,10 @@ def test_replace_eip_success(client, accounts, headers):
     assert r.json()["dns_domains"] == ["example.com"]
     assert r.json()["warning"] == ""
     assert r.json()["public_ip"] == NEW_IP
-    # 严格按用户顺序：申请 → 解绑旧 → 绑定新 → 设带宽 → 释放旧
+    # 严格按用户顺序：申请 → 解绑旧 → 等解绑生效 → 绑定新 → 设带宽 → 释放旧
     assert FakeAliyun.calls == [
         ("allocate", 5), ("unassociate", OLD_ALLOC),
+        ("wait_unassociated",),
         ("associate", NEW_ALLOC), ("set_bandwidth", NEW_ALLOC, 5),
         ("release", OLD_ALLOC)]
     row = db.get_account(accounts["EIP-HK-1"])
@@ -236,6 +241,7 @@ def test_replace_eip_shared_bandwidth_package(client, accounts, headers):
     assert r.json()["warning"] == ""
     assert FakeAliyun.calls == [
         ("allocate", 5), ("unassociate", OLD_ALLOC),
+        ("wait_unassociated",),
         ("associate", NEW_ALLOC), ("set_bandwidth", NEW_ALLOC, 5),
         ("remove_from_package", OLD_PKG, OLD_ALLOC),
         ("add_to_package", OLD_PKG, NEW_ALLOC),
@@ -426,3 +432,53 @@ def test_notify_events_include_eip_replace(client, headers):
     assert r.status_code == 200
     assert r.json()["events"]["instance_status"] is True
     assert "eip_replace" not in r.json()["events"]
+
+
+def test_wait_eip_unassociated_returns_when_already_unbound():
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+    with patch.object(c, "describe_eip_for_instance", return_value=None):
+        # 已解绑：一次查询就返回，不 sleep
+        c.wait_eip_unassociated(timeout=5.0, interval=2.0)
+
+
+def test_wait_eip_unassociated_polls_until_unbound():
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+    bound = {"allocation_id": OLD_ALLOC, "ip": OLD_IP, "bandwidth": 5,
+             "bandwidth_package_id": None, "instance_id": "i-eip123",
+             "status": "InUse"}
+    calls = {"n": 0}
+
+    def _describe():
+        calls["n"] += 1
+        # 前两次仍显示已绑定，第三次已解绑
+        return bound if calls["n"] < 3 else None
+
+    with patch.object(c, "describe_eip_for_instance",
+                      side_effect=_describe), \
+         patch("app.aliyun.time.sleep") as sleep_mock:
+        c.wait_eip_unassociated(timeout=60.0, interval=2.0)
+    assert calls["n"] == 3
+    assert sleep_mock.call_count == 2
+
+
+def test_wait_eip_unassociated_raises_on_timeout():
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+    bound = {"allocation_id": OLD_ALLOC, "ip": OLD_IP, "bandwidth": 5,
+             "bandwidth_package_id": None, "instance_id": "i-eip123",
+             "status": "InUse"}
+    # 时间只走两步就到 deadline：第一次查完未超时，第二次查完超时
+    mono = {"t": 0.0}
+
+    def _monotonic():
+        mono["t"] += 1.0
+        return mono["t"]
+
+    with patch.object(c, "describe_eip_for_instance",
+                      return_value=bound), \
+         patch("app.aliyun.time.monotonic", side_effect=_monotonic), \
+         patch("app.aliyun.time.sleep"):
+        with pytest.raises(AliyunError, match="仍显示已绑定"):
+            c.wait_eip_unassociated(timeout=2.0, interval=2.0)
