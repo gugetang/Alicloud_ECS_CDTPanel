@@ -416,13 +416,16 @@ class AliyunClient:
             raise AliyunError(f"绑定 EIP 失败：{brief_error(exc)}") from exc
 
     def set_eip_bandwidth(self, allocation_id: str, bandwidth: int) -> None:
-        """改 EIP 峰值带宽（换 EIP 时把新 EIP 的带宽设成和旧 EIP 一致）。"""
+        """改 EIP 峰值带宽（换 EIP 时把新 EIP 的带宽设成和旧 EIP 一致）。
+        按流量计费时带宽只允许 1~200 Mbit/s；旧 EIP 在共享带宽包里时
+        读到的是包的带宽（如 1000），直接传会报 SaleValidate，钳到 200。
+        新 EIP 随后会加进同一个共享带宽包，包的带宽说了算。"""
         try:
             self._common(_vpc_domain(self.region), VPC_VERSION,
                          "ModifyEipAddressAttribute", self.region,
                          {"RegionId": self.region,
                           "AllocationId": allocation_id,
-                          "Bandwidth": str(bandwidth)})
+                          "Bandwidth": str(min(int(bandwidth), 200))})
         except Exception as exc:
             raise AliyunError(f"设置 EIP 带宽失败：{brief_error(exc)}") from exc
 

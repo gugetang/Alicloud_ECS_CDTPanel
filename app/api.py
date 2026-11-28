@@ -1141,6 +1141,13 @@ def _rollback_replace_eip(client, iid: str, old_alloc: str, old_ip: str,
         try:
             client.unassociate_eip(new_alloc, iid)
             notes.append("新 EIP 已解绑")
+            # 解绑是异步的：等它真正生效再释放新 EIP、绑回旧 EIP，
+            # 否则释放和绑回都可能因实例仍显示已绑定而失败，实例会
+            # 长时间无公网 IP。等待超时也继续往下走，尽量恢复。
+            try:
+                client.wait_eip_unassociated()
+            except Exception:  # noqa: BLE001
+                pass
         except Exception:  # noqa: BLE001
             notes.append("新 EIP 解绑失败")
     try:

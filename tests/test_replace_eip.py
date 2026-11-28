@@ -482,3 +482,16 @@ def test_wait_eip_unassociated_raises_on_timeout():
          patch("app.aliyun.time.sleep"):
         with pytest.raises(AliyunError, match="仍显示已绑定"):
             c.wait_eip_unassociated(timeout=2.0, interval=2.0)
+
+
+def test_client_set_eip_bandwidth_clamps_to_pay_by_traffic_max():
+    # 设带宽也一样：旧 EIP 在共享带宽包里时带宽是包的带宽（如 1000），
+    # 按流量计费只允许 1~200，直接传会报 SaleValidate，钳到 200。
+    c = AliyunClient({"access_key_id": "x", "region": "cn-hongkong",
+                      "instance_id": "i-eip123"}, "y")
+    with patch.object(c, "_common", return_value=json.dumps({})) as m:
+        c.set_eip_bandwidth(NEW_ALLOC, 1000)
+    _, _, action, _, params = m.call_args.args
+    assert action == "ModifyEipAddressAttribute"
+    assert params["Bandwidth"] == "200"
+    assert params["AllocationId"] == NEW_ALLOC
