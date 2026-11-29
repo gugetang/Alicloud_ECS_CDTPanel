@@ -137,6 +137,7 @@ export const EN: Record<string, string> = {
   调度已恢复: "Scheduling resumed",
   调度已暂停: "Scheduling paused",
   "API 刷新": "API refresh",
+  "API频率": "API frequency",
   分钟: "min",
   本月流量: "Monthly traffic",
   "已取得 {a} / {b} 个账户用量": "Usage fetched for {a} / {b} accounts",

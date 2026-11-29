@@ -667,9 +667,9 @@ def test_header_lang_dropdown_and_logout():
 
 def test_theme_lines_alignment_dash_left_accounts_left():
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    # 运行概览：服务器总数卡片底部的“调度…”小字行钉在卡片左下角（卡片 flex 列布局 + marginTop: auto）；
+    # 运行概览：服务器总数卡片底部的“API频率：x 分钟”小字行钉在卡片左下角（卡片 flex 列布局 + marginTop: auto）；
     # 本月流量/当前费用的小字行已删；服务器卡片的状态详情行已删。
-    assert '<span style={{ color: "var(--accent)" }}>{t("调度")}' in tsx
+    assert '<span style={{ color: "var(--accent)" }}>{t("API频率")}' in tsx
     assert 'marginTop: 8, color: "var(--accent)", textAlign: "right"' not in tsx
     assert 'color: "var(--accent)", fontSize: 14, textAlign: "right"' not in tsx
     # 服务器卡片状态详情行已删，不再钉底也不在中间区
@@ -1590,27 +1590,44 @@ def test_view_toggle_is_icon_no_text():
     assert ".view-toggle { background:transparent; border:1px solid var(--seg-off); color:var(--muted); border-radius:10px; padding:8px 10px;" in css
 
 
-def test_dash_current_cost_blank_line_and_date_bottom_right():
-    # 当前费用卡片：标题与数值上下两行中间空一行（与本月流量同款）；
-    # 截至时间从标题行右端移到卡片右下角（2026-11-26 用户截图要求）。
+def test_dash_current_cost_no_blank_line_centered():
+    # 当前费用卡片：标题与数值上下两行中间不再空一行（2026-11-29 用户截图要求，
+    # 取消 2026-11-26 的空一行）；卡片内容垂直居中（justifyContent center），
+    # 标题到上边、数值到下边的距离一样；截至时间紧跟在数值下方（marginTop 8，
+    # 右对齐），不再钉在卡片右下角。
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     # 标题行里不再带截至时间
     assert '<h3>{t("当前费用")}{costAsOf' not in tsx
     assert 'style={{ float: "right" }}>{t("截至 {date}"' not in tsx
-    # 数值行空一行
-    assert '<div className="big" style={{ marginTop: 20 }}>{costConverted' in tsx
-    # 截至时间钉在卡片右下角（marginTop auto + 右对齐）；黑色字体不加粗
+    # 数值行不再空一行，卡片垂直居中
+    assert '<div className="big">{costConverted' in tsx
+    assert '<div className="big" style={{ marginTop: 20 }}>{costConverted' not in tsx
+    # 截至时间紧跟数值下方（marginTop 8，右对齐）；黑色字体不加粗
     # （2026-11-26 用户截图要求；之前是 muted 灰字）
-    assert '<div style={{ marginTop: "auto", paddingTop: 8, textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{t("截至 {date}", { date: costAsOf })}</span></div>' in tsx
+    assert '<div style={{ marginTop: 8, textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{t("截至 {date}", { date: costAsOf })}</span></div>' in tsx
 
 
-def test_dash_monthly_traffic_blank_line():
-    # 本月流量卡片：标题与数值上下两行中间空一行（2026-11-26 用户截图要求）。
+def test_dash_monthly_traffic_no_blank_line_centered():
+    # 本月流量卡片：标题与数值上下两行中间不再空一行（2026-11-29 用户截图要求，
+    # 取消 2026-11-26 的空一行）；卡片内容垂直居中（justifyContent center），
+    # 标题到上边、数值到下边的距离一样。
     # 数值只显示“53.74 / 900 G (5.97%)”：已用量后面不带 G（与服务器卡片/列表同款），
     # G 只跟在额度后面（2026-11-26 用户截图要求，取消 53.74 后面的 G）。
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    assert '<div className="big" style={{ marginTop: 20 }}><b>{fmtGb(status?.total_used_gb ?? 0)}</b> <span className="plain">/ {fmtNum(totalQuota)} G' in tsx
+    assert '<div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b> <span className="plain">/ {fmtNum(totalQuota)} G' in tsx
+    assert '<div className="big" style={{ marginTop: 20 }}><b>{fmtGb(status?.total_used_gb ?? 0)}</b>' not in tsx
     assert 'G / {fmtNum(totalQuota)} G' not in tsx
+
+
+def test_stat_value_font_size_uniform():
+    # 服务器卡片指标值（.stat）统一 14px：加粗值（.stat b）已是 14px，但流量等
+    # 混合内容里的非加粗文本（/ 200 G、百分比）之前继承 body 默认字号，和加粗值
+    # 大小不一（2026-11-29 用户截图：字体不协调，应该都是一样大，前面只加粗）。
+    # .stat 本身定 14px 后，非加粗文本与加粗值同大；标签（.stat > span）仍是 12px。
+    css = (ROOT / "web" / "src" / "styles.css").read_text(encoding="utf-8")
+    assert ".stat { font-size:14px; }" in css
+    assert ".stat > span { display:block; font-size:12px;" in css
+    assert ".stat b { font-size:14px; font-weight:700;" in css
 
 
 def test_dash_status_numbers_bold():
@@ -1640,14 +1657,15 @@ def test_dash_status_online_label():
 
 
 def test_dash_status_line_no_dns_confirmed():
-    # 服务器总数卡片的状态行只显示“调度…· API 刷新 x 分钟”，
+    # 服务器总数卡片的状态行只显示“API频率：x 分钟”（2026-11-29 用户要求，
+    # 绿字改成 API频率：1分钟；“调度运行中 · API 刷新 x 分钟”取消），
     # “DNS 已确认 a / b”这段取消（2026-11-26 用户要求，只改文字、逻辑不变；
     # 后端 /api/status 仍返回 dns_confirmed/dns_total，调度逻辑不动）。
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert 't("DNS 已确认")' not in tsx
     assert "dns_confirmed" not in tsx
     assert "dns_total" not in tsx
-    assert '{t("调度")}' in tsx and '{t("API 刷新")}' in tsx
+    assert '{t("API频率")}' in tsx and '{t("调度")}' not in tsx
 
 
 def test_list_values_are_bold():

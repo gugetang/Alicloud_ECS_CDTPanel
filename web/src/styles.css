@@ -195,6 +195,9 @@ th { color:var(--muted); font-weight:500; font-size:13px; }
 /* 标签只命中 .stat 的直接子元素：IpView/IdView 在 <b> 里还有一层内层
    span（显示脱敏实例 ID / IP），后代选择器会把它也染成灰色 muted，
    导致实例 ID、IP 比流量值浅；值本身仍继承 var(--text) 深色。 */
+/* .stat 值统一 14px：加粗值（.stat b）已是 14px，但流量等混合内容里的
+   非加粗文本（/ 200 G、百分比）之前继承 body 默认字号，和加粗值大小不一。 */
+.stat { font-size:14px; }
 .stat > span { display:block; font-size:12px; color:var(--muted); white-space:nowrap; }
 /* 指标值比标签大一号（值 14px、标签 12px），只加粗：站点/国际站、区域、
    IP、流量、费用、阈值等所有 .stat 值都按这个规则。 */
