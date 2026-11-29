@@ -548,12 +548,16 @@ function SiteFooter({ version }: { version?: string }) {
 }
 
 // ---------------- 首次登录：填写管理员信息 ----------------
-function SetupScreen({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
-  const { t } = useI18n();
+// 右上角与登录页同一排按钮：语言 / 主题 / 风格（不含退出，注册页无处可退）。
+function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { onDone: () => void; onSkip: () => void; theme: string; setTheme: (v: string) => void; accent: string; setAccent: (v: string) => void }) {
+  const { lang, setLang, t } = useI18n();
   const [name, setName] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [msg, setMsg] = useState("");
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const submit = async () => {
     if (pw.length < 6) { setMsg(t("密码至少 6 位")); return; }
     if (pw !== pw2) { setMsg(t("两次密码不一致")); return; }
@@ -565,6 +569,66 @@ function SetupScreen({ onDone, onSkip }: { onDone: () => void; onSkip: () => voi
   };
   return (
     <>
+    <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+      <div className="theme-menu">
+        <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setAccentMenuOpen(false); }}>
+          <span className="lang-on">{lang === "zh" ? "中" : "En"}</span>
+        </button>
+        {langMenuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
+            <div className="menu">
+              <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }}>
+                <span>简体中文</span>
+                <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
+              </button>
+              <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }}>
+                <span>English</span>
+                <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      <div className="theme-menu">
+        <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setAccentMenuOpen(false); }}>
+          <ThemeIcon theme={theme} size={18} />
+        </button>
+        {themeMenuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
+            <div className="menu">
+              {(["light", "dark", "system"] as const).map((v) => (
+                <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }}>
+                  <span className="menu-ico"><ThemeIcon theme={v} /></span>
+                  <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
+                  <span className="menu-check">{theme === v ? "✓" : ""}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="theme-menu">
+        <button className="btn ghost theme-btn" aria-label={t("主题风格")} title={t("主题风格")} onClick={() => { setAccentMenuOpen(!accentMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); }}>
+          <PaletteIcon size={18} />
+        </button>
+        {accentMenuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
+            <div className="menu">
+              {ACCENTS.map((a) => (
+                <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)}>
+                  <span className="menu-swatch" style={{ background: a.gradient }} />
+                  <span>{lang === "zh" ? a.zh : a.en}</span>
+                  <span className="menu-check">{accent === a.id ? "✓" : ""}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
     <div className="auth-wrap">
       <div className="card">
         <div className="auth-title">{t("欢迎使用 CDT 面板")}</div>
@@ -2426,7 +2490,7 @@ export default function App() {
   if (authState === "setup") {
     return (
       <div className="app">
-        <SetupScreen onDone={() => { setAuthState("authed"); }} onSkip={() => { setAuthState("authed"); }} />
+        <SetupScreen onDone={() => { setAuthState("authed"); }} onSkip={() => { setAuthState("authed"); }} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} />
       </div>
     );
   }

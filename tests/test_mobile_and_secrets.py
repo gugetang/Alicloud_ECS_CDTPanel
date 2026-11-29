@@ -314,10 +314,10 @@ def test_theme_styles_picker():
         assert cls in css, cls
     for g in ("#a7f3d0,#10b981", "#bfdbfe,#3b82f6", "#fed7aa,#f97316", "#ddd6fe,#8b5cf6", "#fecaca,#ef4444"):
         assert g in tsx, g
-    # 选择器在右上角调色板图标下拉里（页眉与登录页各一处，退出按钮前面）：
+    # 选择器在右上角调色板图标下拉里（页眉、登录页与注册页各一处，退出按钮前面）：
     # 5 个选项各带渐变色点 + 名称 + 勾选；主题设置卡片已删除
-    assert tsx.count('<PaletteIcon size={18} />') == 2
-    assert tsx.count('aria-label={t("主题风格")}') == 2
+    assert tsx.count('<PaletteIcon size={18} />') == 3
+    assert tsx.count('aria-label={t("主题风格")}') == 3
     assert 'ACCENTS.map' in tsx and 'menu-swatch' in tsx
     assert '<h2>{t("主题设置")}</h2>' not in tsx
     assert 'className="theme-grid"' not in tsx
@@ -609,14 +609,14 @@ def test_header_lang_dropdown_and_logout():
     # 语言与主题两个下拉菜单互斥（开一个关另一个）
     assert 'className="btn ghost lang-btn"' in tsx
     assert 'setLang(lang === "zh" ? "en" : "zh")' not in tsx
-    assert tsx.count('const [langMenuOpen, setLangMenuOpen] = useState(false);') == 2  # 页眉与登录页各一处
-    assert tsx.count('<span className="lang-on">{lang === "zh" ? "中" : "En"}</span>') == 2
+    assert tsx.count('const [langMenuOpen, setLangMenuOpen] = useState(false);') == 3  # 页眉、登录页与注册页各一处
+    assert tsx.count('<span className="lang-on">{lang === "zh" ? "中" : "En"}</span>') == 3
     assert 'setLang("zh")' in tsx and 'setLang("en")' in tsx
     # 语言选项显示各自的母语名，不走 t() 翻译（否则英文界面下“简体中文”会被
-    # 翻成 Simplified Chinese）；页眉与登录页各一处
+    # 翻成 Simplified Chinese）；页眉、登录页与注册页各一处
     assert 't("简体中文")' not in tsx
-    assert tsx.count('<span>简体中文</span>') == 2
-    assert tsx.count('<span>English</span>') == 2
+    assert tsx.count('<span>简体中文</span>') == 3
+    assert tsx.count('<span>English</span>') == 3
     assert ".lang-off" not in css and ".lang-sep" not in css
     assert "lang-off" not in tsx and "lang-sep" not in tsx
     # 双类选择器 .btn.lang-btn：单类会被后写的 .btn（7px 14px、14px 字）覆盖，
@@ -631,12 +631,12 @@ def test_header_lang_dropdown_and_logout():
     assert "nav { position:sticky" not in css and "nav { position:fixed" not in css
     # 导航在页眉里面（</header> 之后没有 nav）
     assert tsx.index("<nav ref={navRef}>") < tsx.index("</header>")
-    # 主题键图标与退出图标按 30px 按钮等比放大（主题 14→18px，页眉与登录页
-    # 各一处；退出 9→16px，同样两处）；语言字 9→14px，不挤压；
+    # 主题键图标与退出图标按 30px 按钮等比放大（主题 14→18px，页眉、登录页
+    # 与注册页各一处；退出 9→16px，同样两处）；语言字 9→14px，不挤压；
     # .btn.theme-btn 同样是 30×30 圆角正方形；点主题键仍弹出亮色/暗色/跟随系统菜单
-    # 调色板图标（主题风格）同样 18px、两处，与主题键同款按钮
-    assert tsx.count("<ThemeIcon theme={theme} size={18} />") == 2
-    assert tsx.count("<PaletteIcon size={18} />") == 2
+    # 调色板图标（主题风格）同样 18px、三处，与主题键同款按钮
+    assert tsx.count("<ThemeIcon theme={theme} size={18} />") == 3
+    assert tsx.count("<PaletteIcon size={18} />") == 3
     assert tsx.count("size={14}") == 0
     assert tsx.count('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"') == 3  # 16px 图标三处：退出登录、登录页退出、登录图标
     assert tsx.count('<svg width="9" height="9" viewBox="0 0 24 24"') == 0
@@ -660,7 +660,7 @@ def test_header_lang_dropdown_and_logout():
     assert tsx.index("lang-btn") < tsx.index("theme-btn")
     assert tsx.index("theme-btn") < tsx.index('t("退出登录")')
     # 调色板在退出按钮前面（页眉与登录页各一处），点开是 5 种风格下拉
-    assert tsx.count('aria-label={t("主题风格")}') == 2
+    assert tsx.count('aria-label={t("主题风格")}') == 3
     hdr = tsx[tsx.index("function App"):]
     assert hdr.index('t("主题风格")') < hdr.index('t("退出登录")')
 
@@ -1382,8 +1382,8 @@ def test_lang_button_same_size_as_icon_buttons_and_current_lang_accent():
     assert ".lang-on { color:var(--accent); }" in css
     assert ".lang-off" not in css and ".lang-sep" not in css
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    assert tsx.count('<span className="lang-on">{lang === "zh" ? "中" : "En"}</span>') == 2
-    # 点按钮开下拉菜单（不是直接切换）：页眉与登录页各一处
+    assert tsx.count('<span className="lang-on">{lang === "zh" ? "中" : "En"}</span>') == 3
+    # 点按钮开下拉菜单（不是直接切换）：页眉、登录页与注册页各一处
     assert tsx.count("langMenuOpen") >= 2
 
 
@@ -2400,9 +2400,9 @@ def test_header_bell_and_palette_icons():
     assert 'className={menuLeft.accent ? "menu menu-left" : "menu"}' in tsx
     assert '.menu-left { left:0; right:auto; }' in css
     assert 'max-width:calc(100vw - 24px)' in css
-    # 调色板：退出按钮前面，页眉与登录页各一处
-    assert tsx.count('<PaletteIcon size={18} />') == 2
-    assert tsx.count('aria-label={t("主题风格")}') == 2
+    # 调色板：退出按钮前面，页眉、登录页与注册页各一处
+    assert tsx.count('<PaletteIcon size={18} />') == 3
+    assert tsx.count('aria-label={t("主题风格")}') == 3
     assert hdr.index('t("主题风格")') < hdr.index('t("退出登录")')
     # 登录页没有铃铛（未登录查不到更新状态）
     login = tsx[tsx.index("function LoginScreen"):tsx.index("function App(")]
