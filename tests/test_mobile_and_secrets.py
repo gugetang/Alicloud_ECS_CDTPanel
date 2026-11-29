@@ -1592,19 +1592,21 @@ def test_view_toggle_is_icon_no_text():
 
 def test_dash_current_cost_no_blank_line_centered():
     # 当前费用卡片：标题与数值上下两行中间不再空一行（2026-11-29 用户截图要求，
-    # 取消 2026-11-26 的空一行）；卡片内容垂直居中（justifyContent center），
-    # 标题到上边、数值到下边的距离一样；截至时间紧跟在数值下方（marginTop 8，
-    # 右对齐），不再钉在卡片右下角。
+    # 取消 2026-11-26 的空一行）；标题与数值两行包在 flex:1 容器里垂直居中；
+    # 日期只显示“2026-11-30”（“截至”二字取消，2026-11-30 用户要求），
+    # 固定在卡片右下角（右对齐）。
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     # 标题行里不再带截至时间
     assert '<h3>{t("当前费用")}{costAsOf' not in tsx
     assert 'style={{ float: "right" }}>{t("截至 {date}"' not in tsx
-    # 数值行不再空一行，卡片垂直居中
+    # 数值行不再空一行，标题与数值两行垂直居中
     assert '<div className="big">{costConverted' in tsx
     assert '<div className="big" style={{ marginTop: 20 }}>{costConverted' not in tsx
-    # 截至时间紧跟数值下方（marginTop 8，右对齐）；黑色字体不加粗
-    # （2026-11-26 用户截图要求；之前是 muted 灰字）
-    assert '<div style={{ marginTop: 8, textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{t("截至 {date}", { date: costAsOf })}</span></div>' in tsx
+    # 标题与数值包在 flex:1 容器里垂直居中
+    assert '<div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}><h3>{t("当前费用")}</h3>' in tsx
+    # 日期只显示日期（“截至”取消），固定右下角；黑色字体不加粗
+    assert '<div style={{ textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{costAsOf}</span></div>' in tsx
+    assert 't("截至 {date}"' not in tsx
 
 
 def test_dash_monthly_traffic_no_blank_line_centered():
@@ -1666,6 +1668,10 @@ def test_dash_status_line_no_dns_confirmed():
     assert "dns_confirmed" not in tsx
     assert "dns_total" not in tsx
     assert '{t("API频率")}' in tsx and '{t("调度")}' not in tsx
+    # 冒号用英文冒号 + 空格（API频率: 1 分钟），不用中文全角冒号
+    #（2026-11-30 用户要求：1 前面有个英文空格）
+    assert '{t("API频率")}: {' in tsx
+    assert '{t("API频率")}：' not in tsx
 
 
 def test_list_values_are_bold():

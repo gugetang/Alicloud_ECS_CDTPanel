@@ -29,14 +29,42 @@ const SUB_TABS: [SubTab, string][] = [
 
 const BUILTIN_REGIONS: { region_id: string; local_name: string }[] = [
   { region_id: "cn-hongkong", local_name: "中国香港" },
-  { region_id: "ap-southeast-1", local_name: "新加坡" },
-  { region_id: "ap-northeast-1", local_name: "东京" },
-  { region_id: "us-west-1", local_name: "硅谷" },
-  { region_id: "eu-central-1", local_name: "法兰克福" },
   { region_id: "cn-beijing", local_name: "北京" },
   { region_id: "cn-shanghai", local_name: "上海" },
   { region_id: "cn-shenzhen", local_name: "深圳" },
   { region_id: "cn-hangzhou", local_name: "杭州" },
+  { region_id: "cn-chengdu", local_name: "成都" },
+  { region_id: "cn-guangzhou", local_name: "广州" },
+  { region_id: "cn-nanjing", local_name: "南京" },
+  { region_id: "cn-wuhan", local_name: "武汉" },
+  { region_id: "cn-xian", local_name: "西安" },
+  { region_id: "cn-chongqing", local_name: "重庆" },
+  { region_id: "cn-tianjin", local_name: "天津" },
+  { region_id: "cn-qingdao", local_name: "青岛" },
+  { region_id: "cn-zhengzhou", local_name: "郑州" },
+  { region_id: "cn-heyuan", local_name: "河源" },
+  { region_id: "cn-fuzhou", local_name: "福州" },
+  { region_id: "ap-southeast-1", local_name: "新加坡" },
+  { region_id: "ap-southeast-2", local_name: "悉尼" },
+  { region_id: "ap-southeast-3", local_name: "吉隆坡" },
+  { region_id: "ap-southeast-5", local_name: "雅加达" },
+  { region_id: "ap-southeast-6", local_name: "马尼拉" },
+  { region_id: "ap-southeast-7", local_name: "曼谷" },
+  { region_id: "ap-northeast-1", local_name: "东京" },
+  { region_id: "ap-northeast-2", local_name: "首尔" },
+  { region_id: "ap-south-1", local_name: "孟买" },
+  { region_id: "ap-south-2", local_name: "海得拉巴" },
+  { region_id: "ap-east-1", local_name: "香港" },
+  { region_id: "us-east-1", local_name: "弗吉尼亚" },
+  { region_id: "us-west-1", local_name: "硅谷" },
+  { region_id: "eu-west-1", local_name: "都柏林" },
+  { region_id: "eu-central-1", local_name: "法兰克福" },
+  { region_id: "eu-west-3", local_name: "巴黎" },
+  { region_id: "eu-north-1", local_name: "斯德哥尔摩" },
+  { region_id: "me-east-1", local_name: "迪拜" },
+  { region_id: "me-central-1", local_name: "阿布扎比" },
+  { region_id: "sa-east-1", local_name: "圣保罗" },
+  { region_id: "af-south-1", local_name: "开普敦" },
 ];
 
 // 区域英文缩写：列表与卡片里只显示缩写（如 cn-hongkong → HK、ap-northeast-2 → SEL）。
@@ -2722,7 +2750,7 @@ export default function App() {
             <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
               <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
               <div style={{ marginTop: "auto", paddingTop: 8 }}>
-                <span style={{ color: "var(--accent)" }}>{t("API频率")}：{Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
+                <span style={{ color: "var(--accent)" }}>{t("API频率")}: {Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
               </div>
             </div>
             <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
@@ -2742,9 +2770,11 @@ export default function App() {
             <div className={`card dash-yellow${selectedDash === "traffic" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column", justifyContent: "center" }} onClick={() => setSelectedDash(selectedDash === "traffic" ? null : "traffic")}><h3>{t("本月流量")}</h3>
               <div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b> <span className="plain">/ {fmtNum(totalQuota)} G{totalUsedPct != null ? ` (${totalUsedPct.toFixed(2)}%)` : ""}</span></div>
             </div>
-            <div className={`card dash-red${selectedDash === "cost" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column", justifyContent: "center" }} onClick={() => setSelectedDash(selectedDash === "cost" ? null : "cost")}><h3>{t("当前费用")}</h3>
+            <div className={`card dash-red${selectedDash === "cost" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "cost" ? null : "cost")}>
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}><h3>{t("当前费用")}</h3>
               <div className="big">{costConverted ? `${costConverted.total.toFixed(2)} ${costConverted.cur}` : (Object.entries((status?.total_cost as Any) || {}).map(([c, v]) => `${fmtCost(v)} ${c}`).join(" / ") || "—")}</div>
-              {costAsOf ? <div style={{ marginTop: 8, textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{t("截至 {date}", { date: costAsOf })}</span></div> : null}
+              </div>
+              {costAsOf ? <div style={{ textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{costAsOf}</span></div> : null}
             </div>
           </div>
           <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>

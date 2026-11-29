@@ -9,6 +9,7 @@
   接口失败返回明确错误 + fallback_regions。
 """
 import datetime as dt
+import re
 from pathlib import Path
 
 import pytest
@@ -344,3 +345,26 @@ def test_region_label_is_quyu_and_value_is_abbr():
     i18n = (root / "web" / "src" / "i18n.ts").read_text(encoding="utf-8")
     assert '区域: "Region"' in i18n and '  地域:' not in i18n
     assert '"区域 *": "Region *"' in i18n
+
+
+def test_all_regions_have_local_name_and_translation():
+    # 全部地区都要显示本地化区域名（首尔/Seoul），不能只改一个：
+    # REGION_ABBR 里的每个 region_id 都要在 BUILTIN_REGIONS 里有中文名，
+    # 且该中文名在 i18n.ts 里有英文翻译；否则 regionWithZone 会回退成缩写
+    #（如 ap-northeast-2 显示 SEL，2026-11-30 用户要求改）。
+    root = Path(__file__).resolve().parent.parent
+    tsx = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
+    i18n = (root / "web" / "src" / "i18n.ts").read_text(encoding="utf-8")
+    abbr = tsx.split("const REGION_ABBR")[1].split("};")[0]
+    region_ids = re.findall(r'"([a-z0-9-]+)":\s*"[A-Z]{2,3}"', abbr)
+    assert region_ids, "REGION_ABBR 为空"
+    builtin = tsx.split("const BUILTIN_REGIONS")[1].split("];")[0]
+    pairs = re.findall(r'region_id: "([a-z0-9-]+)", local_name: "([^"]+)"', builtin)
+    by_id = dict(pairs)
+    assert by_id, "BUILTIN_REGIONS 为空"
+    for rid in region_ids:
+        assert rid in by_id, f"{rid} 缺 BUILTIN_REGIONS 中文名"
+        assert f'{by_id[rid]}: "' in i18n, f"{by_id[rid]} 缺英文翻译"
+    # 首尔专项：ap-northeast-2 显示首尔/Seoul
+    assert by_id.get("ap-northeast-2") == "首尔"
+    assert '首尔: "Seoul"' in i18n
