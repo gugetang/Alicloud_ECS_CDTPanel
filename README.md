@@ -135,7 +135,7 @@ python -m app.main            # 监听 0.0.0.0:1999，数据在 ./data
 - **读取费用**：`AliyunBSSFullAccess`
 - **一键更换 EIP**：`AliyunEIPFullAccess`；旧 EIP 在共享带宽包里时再加 `AliyunVPCFullAccess`
 
-想最小权限就用自定义策略，只给这些操作：`ecs:DescribeInstances`、`ecs:StartInstance`、`ecs:StopInstance`、`ecs:RebootInstance`、`ecs:DescribeRegions`、`swas:ListInstances`、`swas:StartInstance`、`swas:StopInstance`、`swas:RebootInstance`、`cdt:ListCdtInternetTraffic`、`bss:DescribeInstanceBill`、`bss:QueryBillOverview`、`bss:QueryAccountBalance`、`vpc:DescribeEipAddresses`、`vpc:AllocateEipAddress`、`vpc:UnassociateEipAddress`、`vpc:AssociateEipAddress`、`vpc:ModifyEipAddressAttribute`、`vpc:ReleaseEipAddress`、`vpc:RemoveCommonBandwidthPackageIp`、`vpc:AddCommonBandwidthPackageIp`（后两个只在旧 EIP 在共享带宽包里时用）。
+想最小权限就用自定义策略，只给这些操作：`ecs:DescribeInstances`、`ecs:StartInstance`、`ecs:StopInstance`、`ecs:RebootInstance`、`ecs:DescribeRegions`、`swas:ListInstances`、`swas:StartInstance`、`swas:StopInstance`、`swas:RebootInstance`、`cdt:ListCdtInternetTraffic`、`bssapi:DescribeInstanceBill`、`bssapi:QueryBillOverview`、`bssapi:QueryAccountBalance`、`vpc:DescribeEipAddresses`、`vpc:AllocateEipAddress`、`vpc:UnassociateEipAddress`、`vpc:AssociateEipAddress`、`vpc:ModifyEipAddressAttribute`、`vpc:ReleaseEipAddress`、`vpc:RemoveCommonBandwidthPackageIp`、`vpc:AddCommonBandwidthPackageIp`（后两个只在旧 EIP 在共享带宽包里时用）。
 
 DNS 切换不走阿里云：Cloudflare API Token 要有对应 Zone 的 DNS 编辑权限。
 
