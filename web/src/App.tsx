@@ -189,6 +189,13 @@ const shortVersion = (v: string | null | undefined) => {
   if (!v) return "";
   return v.startsWith("v") ? v : v.slice(0, 7);
 };
+// 页脚只显示已发布的版本标签（如 v2.8.6）：
+// 带提交后缀（v2.8.6-2-gXXXX）、纯 SHA、dev 一律不显示版本号。
+const releaseTag = (v: string | null | undefined) => {
+  if (!v) return "";
+  const m = /^v\d+\.\d+\.\d+/.exec(v);
+  return m ? m[0] : "";
+};
 const maskIp = (ip: string | null | undefined) => {
   if (!ip) return "—";
   const parts = String(ip).split(".");
@@ -3162,7 +3169,7 @@ export default function App() {
           ))}
         </div>
       )}
-      <SiteFooter version={authState === "authed" ? (upd?.current_version ? shortVersion(upd.current_version) : "v1.0.0") : undefined} />
+      <SiteFooter version={authState === "authed" ? releaseTag(upd?.current_version) || undefined : undefined} />
       {loginModalOpen && (
         <div className="modal-overlay" onClick={() => setLoginModalOpen(false)}>
           <div ref={loginModalRef} className="modal modal-wd" style={loginPos ? { position: "fixed", left: loginPos.left, top: loginPos.top, width: "min(420px, calc(100vw - 32px))", margin: 0 } : { width: "min(420px, calc(100vw - 32px))", margin: 0 }} onClick={(e) => e.stopPropagation()}>

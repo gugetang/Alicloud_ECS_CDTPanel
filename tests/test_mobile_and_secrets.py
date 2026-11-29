@@ -2457,7 +2457,7 @@ def test_public_overview_and_login_modal():
     assert "setLoginModalOpen(false);\n    setAuthState(\"authed\");" in tsx
     assert 'const onUnauth = () => { setToken(null); setTab("dash"); setAuthState("public"); if (authStateRef.current === "authed") setLoginModalOpen(true); };' in tsx
     assert 'authStateRef.current === "authed"' in tsx
-    # 公开模式页脚不显示版本号（与登录页一致）
-    assert 'version={authState === "authed" ? (upd?.current_version ? shortVersion(upd.current_version) : "v1.0.0") : undefined}' in tsx
+    # 公开模式页脚不显示版本号（与登录页一致）；已登录时页脚只显示已发布版本标签
+    assert 'version={authState === "authed" ? releaseTag(upd?.current_version) || undefined : undefined}' in tsx
     # 弹窗里的卡片不要登录页那 60px 顶边距
     assert ".modal .auth-wrap { margin:0; max-width:none; }" in css
