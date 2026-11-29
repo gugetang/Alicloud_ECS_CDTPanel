@@ -563,7 +563,7 @@ def test_webdav_dialog_opaque_drag_anywhere_click_outside_saves():
     # 动态自定义对话框、添加域名对话框点遮罩也是保存并退出，不再只是取消
     assert "await saveWd(); setShowWdDialog(false);" in tsx
     assert 'onClick={() => void submitAddDomain(true)}' in tsx
-    assert 'CustomValueDialog title={t("自定义动态切换间隔")}' in tsx
+    assert 'CustomValueDialog title={t("自定义切换时间")}' in tsx
     assert 'onClose={() => setShowDynCustom(false)}' in tsx
     assert 'onClick={() => setShowAddDom(false)}' in tsx
 
@@ -912,12 +912,12 @@ def test_parent_labels_16px_children_14px_and_no_two_line_label():
     assert tsx.count('<label className="lbl">{t("运行模式")}</label>') == 1
     assert tsx.count('<label className="lbl" style={{ fontSize: 16 }}>{t("阈值动作")}</label>') == 0
     assert tsx.count('<label className="lbl" style={{ fontSize: 16 }}>{t("阈值恢复")}</label>') == 0
-    assert tsx.count('style={{ paddingLeft: "2em", fontSize: 16 }}>{t("动态切换间隔")}</label>') == 0
+    assert tsx.count('style={{ paddingLeft: "2em", fontSize: 16 }}>{t("切换时间")}</label>') == 0
     assert tsx.count('style={{ paddingLeft: "2em", fontSize: 16 }}>{t("轮巡周期")}</label>') == 0
     # 子项标签（14px，走全局 label 规则）：全局与分组各一处
     assert tsx.count('<label className="lbl">{t("阈值动作")}</label>') == 2
     assert tsx.count('<label className="lbl">{t("阈值恢复")}</label>') == 2
-    assert tsx.count('style={{ paddingLeft: "2em" }}>{t("动态切换间隔")}</label>') == 2
+    assert tsx.count('style={{ paddingLeft: "2em" }}>{t("切换时间")}</label>') == 2
     assert tsx.count('style={{ paddingLeft: "2em" }}>{t("轮巡周期")}</label>') == 2
     # 全局切换模式是单行缩进标签（子项，14px 走全局 label 规则），不再有父项“负载均衡”行
     assert '<label className="req"><span style={{ paddingLeft: "2em" }}>{t("切换模式")}</span></label>' in tsx
@@ -1085,7 +1085,7 @@ def test_group_mode_follow_global_effective_mode():
     assert 'const effMode = (g.switch_mode as string | null) ?? (["time", "load_balance", "dynamic", "both"].includes(_gsm) ? _gsm : "both");' in group_card
     assert '{(effMode === "time" || effMode === "both") && (' in group_card
     assert '{effMode !== "time" && (' in group_card
-    # 动态切换间隔段按有效模式显示（跟随系统且全局是 dynamic 时也要显示）
+    # 切换时间段按有效模式显示（跟随系统且全局是 dynamic 时也要显示）
     assert '{effMode === "dynamic" && (' in group_card
     # 模式标签：跟随系统时显示全局的顶层运行模式（不是“跟随系统”），
     # 与顶层 Seg 同款映射（time→定时轮巡，其余→负载均衡；动态是负载均衡
@@ -1328,7 +1328,7 @@ def test_card_settings_gear_top_right_no_wrap():
 
 
 def test_dynamic_mode_heading_not_bold():
-    # 全局设置里“动态切换间隔”紧跟在切换阀值三选一（百分比/固定流量/动态模式）
+    # 全局设置里“切换时间”紧跟在切换阀值三选一（百分比/固定流量/动态模式）
     # 下面，只在选了动态模式时显示；底部的“动态模式”小节标题已取消。
     # “不适用定时轮巡。”提示已删除（用户 2026-11-24 要求删除该文字），
     # 全局与分组两处都不再出现。
@@ -1341,12 +1341,12 @@ def test_dynamic_mode_heading_not_bold():
     dyn_idx = tsx.index('{sMode === "dynamic" && (', seg_idx)
     act_idx = tsx.index('t("阈值动作")', seg_idx)
     assert dyn_idx < act_idx
-    assert 't("动态切换间隔")' in tsx[seg_idx:act_idx]
-    assert tsx.index('t("动态切换间隔")', seg_idx) < act_idx
+    assert 't("切换时间")' in tsx[seg_idx:act_idx]
+    assert tsx.index('t("切换时间")', seg_idx) < act_idx
 
 
 def test_global_custom_interval_tap_does_not_save_immediately():
-    # 全局设置里动态切换间隔 / 轮巡周期 / API 刷新的“自定义”选项（2026-11-27
+    # 全局设置里切换时间 / 轮巡周期 / API 刷新的“自定义”选项（2026-11-27
     # 改成对话框）：点“自定义”只弹出对话框不存，保存（点确定 / 点弹窗内
     # 非编辑区 / 点弹窗外）后对话框隐藏，再点“自定义”又弹出来；输 45 这类
     # 非预设值存完仍留在自定义。旧的点选即存、内联输入行已取消。
@@ -1363,7 +1363,7 @@ def test_global_custom_interval_tap_does_not_save_immediately():
     assert '{sInterval === "0" && (' not in tsx
     assert '{sDynInterval === "0" && (' not in tsx
     assert '{sRefresh === "custom" && (' not in tsx
-    assert 'CustomValueDialog title={t("自定义动态切换间隔")}' in tsx
+    assert 'CustomValueDialog title={t("自定义切换时间")}' in tsx
     assert 'CustomValueDialog title={t("自定义轮巡周期")}' in tsx
     assert 'CustomValueDialog title={t("自定义刷新时间")}' in tsx
     # 保存发生在对话框的 onSave 里（不是点“自定义”时）
@@ -1492,13 +1492,13 @@ def test_button_font_not_bold_by_default_bold_on_select_or_hover():
     assert '>{t("发送测试财报")}' not in tsx
 
 
-def test_server_cards_one_per_row_no_wrap():
-    # 服务器卡片一行一个（运行概览与实例管理），卡片内文字不换行：
-    # .grid2 已改成一列（类名未改，方便改回两列）；顶上四张总览卡片是 dash-overview（一行四列，手机端两列两行），grid3 已删
+def test_server_cards_two_per_row_desktop():
+    # 服务器卡片：电脑端一行两个、手机端一行一个（运行概览与实例管理），卡片内文字不换行：
+    # .grid2 基础一列（手机端），min-width:801px 时两列；顶上四张总览卡片是 dash-overview（一行四列，手机端两列两行），grid3 已删
     css = (ROOT / "web" / "src" / "styles.css").read_text(encoding="utf-8")
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert ".grid2 { display:grid; grid-template-columns:1fr; gap:16px; }" in css
-    assert ".grid2 { display:grid; grid-template-columns:repeat(2,1fr)" not in css
+    assert "@media (min-width:801px){ .grid2{grid-template-columns:repeat(2, minmax(0,1fr));} }" in css
     assert tsx.count('<div className="grid2">') == 2  # 运行概览与实例管理各一处，头部行已留间距
     assert '<div className="grid2">\n          {accounts.map((a) => (' in tsx  # 实例管理卡片包一层 grid2
     # 指标三列等宽 1fr 撑满卡片：实例/区域/IP、站点/流量/费用两行三列（电脑端）；
@@ -1677,7 +1677,7 @@ def test_group_dynamic_interval_shows_when_dynamic():
     # 现在间隔块由有效模式 effMode === "dynamic" 直接控制，不在跟随系统开关里；
     # 跟随系统时显示全局值（_gdm 取分组值或全局值），改值后自动变成自定义
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    i = tsx.index('t("动态切换间隔")')
+    i = tsx.index('t("切换时间")')
     # 动态间隔块直接由有效模式 effMode === "dynamic" 控制（跟随系统且全局是
     # dynamic 时也显示）
     j = tsx.rindex('{effMode === "dynamic" && (', 0, i)
@@ -1690,7 +1690,7 @@ def test_group_dynamic_interval_shows_when_dynamic():
     assert 't("每到间隔切到剩余流量最多的服务器，不看流量差值。")' in tsx
     # 动态间隔两选一：跟随系统 / 自定义；选自定义弹对话框改分钟数（最少 30），
     # 确认后保存，取消不改；30/60/90 预设已取消；选跟随系统即清空动态间隔参数（继承全局）
-    assert '{ value: "follow", label: t("跟随系统"), title: t("动态切换间隔继承全局设置") }' in tsx
+    assert '{ value: "follow", label: t("跟随系统"), title: t("切换时间继承全局设置") }' in tsx
     assert 'g.dynamic_interval_minutes == null ? "follow"' in tsx
     assert 'savePatch({ dynamic_interval_minutes: null })' in tsx
     # 分组卡片里 30/60/90 预设已取消，自定义是对话框（modal-overlay），确认后才保存
@@ -1698,12 +1698,12 @@ def test_group_dynamic_interval_shows_when_dynamic():
     assert '{ value: "30", label: t("30 分钟") }' not in group_card
     assert '{ value: "60", label: t("60 分钟") }' not in group_card
     assert '{ value: "90", label: t("90 分钟") }' not in group_card
-    assert 't("自定义动态切换间隔")' in group_card
+    assert 't("自定义切换时间")' in group_card
     assert 'showDynCustom' in group_card
     assert 'savePatch({ dynamic_interval_minutes: v })' in group_card
     i18n = (ROOT / "web" / "src" / "i18n.ts").read_text(encoding="utf-8")
-    assert "动态切换间隔继承全局设置" in i18n
-    assert "自定义动态切换间隔" in i18n
+    assert "切换时间继承全局设置" in i18n
+    assert "自定义切换时间" in i18n
     assert "间隔（分钟，最少 30）" in i18n
     assert "确定" in i18n
 
@@ -1790,7 +1790,7 @@ def test_custom_values_inline_except_group_dynamic_dialog():
     # 分组动态间隔的自定义是对话框（modal-overlay），分组卡片里不再有内联的
     # 自定义间隔输入行；全局的动态间隔自定义仍是内联输入
     group_card = tsx.split("function GroupCard")[1].split("function ChannelCard")[0]
-    assert 't("自定义动态切换间隔")' in group_card
+    assert 't("自定义切换时间")' in group_card
     assert 't("自定义间隔（分钟，最少 30）")' not in group_card
 
 
@@ -1823,12 +1823,17 @@ def test_server_card_groups_modes_and_masked_instance_id():
     assert 'if (m === "dynamic") return t("动态模式");' in tsx
     assert 'return dm === "gb" ? t("固定流量") : t("百分比");' in tsx
     # 实例 ID 脱敏 + 复制按钮（复制完整 ID）。ID 的脱敏与复制都包在
-    # IdView 里（卡片与列表共用，和 IpView 同款）
-    assert 'return id.startsWith("i-") ? `${id.slice(0, 8)}***` : `${id.slice(0, 6)}***`;' in tsx
-    assert 'const IdView = ({ a }: { a: Any }) => {' in tsx
-    assert '<span>{maskInstanceId(id)}</span>' in tsx
+    # IdView 里（卡片与列表共用，和 IpView 同款）；运行概览卡片不显示
+    # 复制按钮（copy={false}），实例管理卡片与列表仍显示。
+    # 脱敏长度：默认前 6 位有效字符（i- 开头是 "i-" + 6 位），概览页只显示
+    # 前 4 位（idChars={4}），实例管理页保持 6 位。
+    assert 'return id.startsWith("i-") ? `${id.slice(0, 2 + chars)}***` : `${id.slice(0, chars)}***`;' in tsx
+    assert 'const maskInstanceId = (id: string | null | undefined, chars = 6): string => {' in tsx
+    assert 'const IdView = ({ a, copy = true, idChars = 6 }: { a: Any; copy?: boolean; idChars?: number }) => {' in tsx
+    assert '<span>{maskInstanceId(id, idChars)}</span>' in tsx
     assert 'title={t("复制实例 ID")} onClick={(e) => { e.stopPropagation(); void copyInstanceId(id); }}>⧉</button>' in tsx
     assert 'const copyInstanceId = async (id: string) => { await copyText(id, t("实例 ID 已复制")); };' in tsx
+    assert '<b><IdView a={a} copy={false} idChars={4} /></b>' in tsx
     # 区域与站点是单独的指标（标签在上、数值在下，和运行概览卡片同款），
     # 不再是 ID / IP 后面的小字后缀；卡片指标顺序与列表一致：
     # 实例、区域、IP、站点、流量、费用（阈值不在卡片统计区里）
@@ -1838,7 +1843,7 @@ def test_server_card_groups_modes_and_masked_instance_id():
     i = tsx.index('<b><IdView a={a} /></b>')
     i_stats = tsx.rfind('<div className="stats">', 0, i)
     stats = tsx[i_stats:i_stats + 1400]
-    assert '<div className="stat"><span>{t("区域")}</span><b>{regionAbbr(a.region)}</b></div>' in stats
+    assert '<div className="stat"><span>{t("区域")}</span><b>{regionWithZone(a)}</b></div>' in stats
     assert '<div className="stat stat-detail"><span>{t("站点")}</span><b>{a.site === "cn" ? t("中国站") : t("国际站")}</b></div>' in stats
     assert stats.index('<span>{t("实例")}</span>') < stats.index('<span>{t("区域")}</span>')
     assert stats.index('<span>{t("区域")}</span>') < stats.index('<span>IP</span>')
@@ -1872,7 +1877,7 @@ def test_accounts_list_column_order():
     assert header.index('<th>{t("阈值")}</th>') < header.index('<th>{t("操作")}</th>')
     # 行里的单元格顺序与表头一致：名称、IdView、区域、IpView、站点
     j = tsx.index('<td><IdView a={a} /></td>', i)
-    assert tsx.index('<td>{regionAbbr(a.region)}</td>', j) < tsx.index('<td><IpView a={a} /></td>', j)
+    assert tsx.index('<td>{regionWithZone(a)}</td>', j) < tsx.index('<td><IpView a={a} /></td>', j)
     assert tsx.index('<td><IpView a={a} /></td>', j) < tsx.index('<td>{a.site === "cn" ? t("中国站") : t("国际站")}</td>', j)
 
 
@@ -1885,15 +1890,15 @@ def test_dash_list_column_order():
     header = tsx[i:i + 400]
     assert header.index('<th>{t("区域")}</th>') < header.index('<th>IP</th>')
     assert header.index('<th>IP</th>') < header.index('<th>{t("站点")}</th>')
-    assert header.index('<th>{t("站点")}</th>') < header.index('<th>{t("已用 / 月度流量额度")}</th>')
-    assert header.index('<th>{t("已用 / 月度流量额度")}</th>') < header.index('<th>{t("实时费用")}</th>')
+    assert header.index('<th>{t("站点")}</th>') < header.index('<th>{t("流量")}</th>')
+    assert header.index('<th>{t("流量")}</th>') < header.index('<th>{t("实时费用")}</th>')
     assert header.index('<th>{t("实时费用")}</th>') < header.index('<th>{t("阈值")}</th>')
     # 行里的阈值单元格也在费用单元格后面（末尾）
     k = tsx.index('<td>{fmtCost(a.billing_month_cost)} {a.billing_currency || ""}</td>', i)
     assert k < tsx.index('<td>{a.protection_threshold_pct ?? settings.protection_threshold_pct ?? 95}%</td>', k)
     # 行里的单元格顺序与表头一致：名称、区域、IpView（无复制）、站点
     j = tsx.index('<td><IpView a={a} copy={false} /></td>', i)
-    assert tsx.index('<td>{regionAbbr(a.region)}</td>', i) < j
+    assert tsx.index('<td>{regionWithZone(a)}</td>', i) < j
     assert j < tsx.index('<td>{a.site === "cn" ? t("中国站") : t("国际站")}</td>', j)
 
 
@@ -1953,12 +1958,15 @@ def test_stat_values_uniform_weight():
     assert '<span className="mono">{maskInstanceId(id)}</span>' not in tsx
     # 列表流量已用数：两张列表（运行概览与实例管理）都按用户新要求（2026-11-24）
     # 把“/”前的已用量加粗并整格不换行，覆盖了早期的统一粗细规则；
-    # plain 格式已不存在，两处都是 nowrap + <b> 格式
+    # plain 格式已不存在，两处都是 nowrap + trafficCell 格式（CDT 分支里仍是
+    # <b> 单值、网卡分支里 ↓入站 ↑出站两个值都加粗，见 trafficCell 定义）。
     assert tsx.count('<td>{fmtGb(a.traffic_used_gb)} / {a.quota_gb ?? 200} G{trafficPct(a)}</td>') == 0
-    assert tsx.count('<td style={{ whiteSpace: "nowrap" }}><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</td>') == 2
+    assert tsx.count('<td style={{ whiteSpace: "nowrap" }}>{trafficCell(a, isNicTraffic)}</td>') == 2
+    assert '<><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</>' in tsx
+    assert '<><b>↓{fmtGb(a.nic_in_used_gb)}</b> <b>↑{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</>' in tsx
     # 卡片数值仍在 .stat b 里，比标签大一号（值 14px、标签 12px）、只加粗（700），流量/费用/阈值与区域/IP/实例 ID 同款
     assert '.stat b { font-size:14px; font-weight:700;' in css
-    assert tsx.count('<div className="stat"><span>{t("流量")}</span><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</div>') == 2
+    assert tsx.count('<div className="stat"><span>{t("流量")}</span>{trafficCell(a, isNicTraffic)}</div>') == 2
 
 
 def test_status_pill_follows_dot_and_mode_label_no_parens():
@@ -2066,13 +2074,17 @@ def test_accounts_traffic_no_wrap_and_used_bold():
     # 两张列表的流量列：值不换行显示（27.79 / 200 G (13.90%) 一行放下），
     # 只有“/”前的已用量加粗（<b>），额度、单位 G 与百分比不加粗。
     # 先只改了实例管理列表，用户随后要求运行概览列表也同样改动，两处同款。
+    # 流量格已抽成 trafficCell（CDT 单值 / 网卡 ↓入站 ↑出站），两处都用它。
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    cell = '<td style={{ whiteSpace: "nowrap" }}><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</td>'
+    cell = '<td style={{ whiteSpace: "nowrap" }}>{trafficCell(a, isNicTraffic)}</td>'
     accounts = tsx.split('<table className="accounts-table">')[1]
     assert cell in accounts
     dash = tsx.split('<table className="overview-table"')[1].split("</table>")[0]
     assert cell in dash
     assert tsx.count(cell) == 2
+    # trafficCell 的 CDT 分支仍是单值、只有已用量加粗；网卡分支两个值都加粗。
+    assert '<><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</>' in tsx
+    assert '<><b>↓{fmtGb(a.nic_in_used_gb)}</b> <b>↑{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</>' in tsx
 
 
 

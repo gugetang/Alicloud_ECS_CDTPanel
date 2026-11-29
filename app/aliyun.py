@@ -59,6 +59,10 @@ ECS_VERSION = "2014-05-26"
 SWAS_VERSION = "2020-06-01"
 # 弹性公网 IP（VPC）：区域端点 vpc.<region>.aliyuncs.com，2016-04-28。
 VPC_VERSION = "2016-04-28"
+# 云监控 CMS：区域端点 metrics.<region>.aliyuncs.com，2019-01-01。
+# 读实例网卡实时速率用；先试区域端点，失败换中心端点。
+CMS_VERSION = "2019-01-01"
+CMS_DOMAIN = "metrics.aliyuncs.com"
 # 换 EIP 时新 EIP 的带宽按 5000 → 2000 → 1000 → 200 依次尝试：
 # 账号能接受多高就用多高，报 SaleValidate 就降一档再试，
 # 200 是按流量计费的上限、最后的保底。进共享带宽包后实际
@@ -68,6 +72,10 @@ EIP_BANDWIDTH_TRIES = (5000, 2000, 1000, 200)
 
 def _vpc_domain(region: str) -> str:
     return f"vpc.{region}.aliyuncs.com"
+
+
+def _cms_domain(region: str) -> str:
+    return f"metrics.{region}.aliyuncs.com"
 
 
 def _swas_domain(region: str) -> str:
@@ -224,16 +232,20 @@ class AliyunClient:
         if not inst:
             return None
         # SWAS 的 PublicIpAddress 是字符串（ECS 是 {IpAddress: [...]}），
-        # 套餐用 PlanName（无则 PlanId）当 instance_type。
+        # 套餐用 PlanName（无则 PlanId）当 instance_type。ZoneId 有就带上，
+        # 没有为空串（前端只显示区域名，不报错）。
         return {"status": inst.get("Status", "") or "",
                 "public_ip": inst.get("PublicIpAddress", "") or "",
                 "instance_type": (inst.get("PlanName", "") or ""
-                                  or inst.get("PlanId", "") or "")}
+                                  or inst.get("PlanId", "") or ""),
+                "zone_id": inst.get("ZoneId", "") or ""}
 
     def describe_instance(self) -> dict:
         """返回 {"status": "Running"|"Stopped"|..., "public_ip": str,
-        "instance_type": str}。instance_type 为 ECS 原始规格（如 ecs.t6-c1m1.large），
+        "instance_type": str, "zone_id": str}。instance_type 为 ECS 原始规格（如 ecs.t6-c1m1.large），
         财报里只在有值时显示，绝不凭空编造 2C0.5G 这类友好规格。
+        zone_id 为可用区（如 cn-hongkong-a），只用于前端显示区域+区字母，
+        SWAS 没有则为空串。
         轻量服务器（SAS）不在 ECS 里：ECS 查不到时再查 SWAS，仍查不到才报错。"""
         import json
         req = DescribeInstancesRequest()
@@ -251,7 +263,8 @@ class AliyunClient:
             eip = (inst.get("EipAddress") or {}).get("IpAddress") or ""
             ips = (inst.get("PublicIpAddress") or {}).get("IpAddress") or []
             return {"status": inst.get("Status", ""), "public_ip": eip or (ips[0] if ips else ""),
-                    "instance_type": inst.get("InstanceType", "") or ""}
+                    "instance_type": inst.get("InstanceType", "") or "",
+                    "zone_id": inst.get("ZoneId", "") or ""}
         # ECS 查不到：可能是轻量服务器（SAS），再查 SWAS。
         swas = self._describe_swas()
         if swas:
@@ -586,6 +599,81 @@ class AliyunClient:
         details = data.get("TrafficDetails") or []
         total_bytes = sum(float(d.get("Traffic", 0) or 0) for d in details)
         return total_bytes / (1024 ** 3)
+
+    def _cms_latest_rate(self, metric: str) -> float | None:
+        """云监控取一个指标的最新值（bit/s）；失败返回 None（记 warning）。
+        先试区域端点 metrics.<region>.aliyuncs.com，失败换中心端点
+        metrics.aliyuncs.com。DescribeMetricList 返回的 Datapoints 常为
+        JSON 字符串，取时间戳最新的一个点；值优先按指标名取，其次
+        Average/Value。"""
+        import json
+        now = dt.datetime.now(dt.timezone.utc)
+        start = now - dt.timedelta(minutes=5)
+        params = {
+            "RegionId": self.region,
+            "Namespace": "acs_ecs_dashboard",
+            "MetricName": metric,
+            "Dimensions": json.dumps(
+                [{"instanceId": self.account["instance_id"]}]),
+            "StartTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "EndTime": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "Period": "60",
+        }
+        raw = None
+        last_exc: Exception | None = None
+        for domain in (_cms_domain(self.region), CMS_DOMAIN):
+            try:
+                raw = self._common(domain, CMS_VERSION,
+                                   "DescribeMetricList", self.region, params)
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        if raw is None:
+            log.warning("云监控 %s 查询失败（%s）：%s", metric,
+                        self.account.get("instance_id"),
+                        brief_error(last_exc))
+            return None
+        try:
+            data = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        points = data.get("Datapoints")
+        if isinstance(points, str):
+            try:
+                points = json.loads(points)
+            except Exception:  # noqa: BLE001
+                points = []
+        if not isinstance(points, list) or not points:
+            return None
+        latest = max(points, key=lambda p: p.get("timestamp") or 0)
+        val = latest.get(metric)
+        if val is None:
+            val = latest.get("Average", latest.get("Value"))
+        try:
+            return float(val) if val is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def get_nic_out_rate_bps(self) -> float | None:
+        """实例网卡实时出方向速率（bit/s，只取最新一个点），供网卡月累计折算。
+        云监控 acs_ecs_dashboard 的 InternetOutRate；只算出方向，与 CDT
+        口径一致。轻量服务器（SWAS）没有 ECS 云监控指标，返回 None。
+        查询失败只记 warning、返回 None，不抛错、不阻断调度。"""
+        if is_swas_instance_id(self.account.get("instance_id")):
+            return None
+        return self._cms_latest_rate("InternetOutRate")
+
+    def get_nic_rates_bps(self) -> tuple[float | None, float | None]:
+        """实例网卡实时出/入方向速率（bit/s，各取最新一个点），返回 (出, 入)。
+        云监控 acs_ecs_dashboard 的 InternetOutRate / InternetInRate；
+        DescribeMetricList 一次只能取一个指标，所以出、入各调一次。
+        轻量服务器（SWAS）没有 ECS 云监控指标，返回 (None, None)。
+        某方向查询失败只记 warning、该方向返回 None，不抛错、不阻断调度。
+        入站只用于显示，不计入月用量、不参与任何判断。"""
+        if is_swas_instance_id(self.account.get("instance_id")):
+            return None, None
+        return (self._cms_latest_rate("InternetOutRate"),
+                self._cms_latest_rate("InternetInRate"))
 
     def get_billing(self, timezone: str = "Asia/Shanghai",
                     force_refresh: bool = False) -> dict | None:

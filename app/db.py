@@ -107,6 +107,14 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
               exclusion_action TEXT NOT NULL DEFAULT '',
               priority INTEGER NOT NULL DEFAULT 0,
               traffic_used_gb REAL,
+              -- 网卡实时流量（traffic_source=nic 时用）：nic_used_gb=本月出方向
+              -- 累计 G，nic_in_used_gb=本月入方向累计 G（只显示，不计入用量、
+              -- 不参与任何判断），nic_used_month=累计所属月份（YYYY-MM，跨月归零），
+              -- nic_sampled_at=上次网卡采样时间（unix 秒，算累计间隔用）。
+              nic_used_gb REAL,
+              nic_in_used_gb REAL,
+              nic_used_month TEXT DEFAULT '',
+              nic_sampled_at INTEGER DEFAULT 0,
               instance_status TEXT DEFAULT '',
               public_ip TEXT DEFAULT '',
               billing_month_cost REAL,
@@ -115,6 +123,9 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
               billing_balance_currency TEXT DEFAULT '',
               instance_type TEXT DEFAULT '',
               instance_spec TEXT DEFAULT '',
+              -- 可用区 ZoneId（如 cn-hongkong-a）：刷新时从 DescribeInstances 取，
+              -- 只用于前端显示区域+区字母；读不到（SWAS）时为空串。
+              zone_id TEXT DEFAULT '',
               daily_schedule_enabled INTEGER NOT NULL DEFAULT 0,
               daily_on_time TEXT NOT NULL DEFAULT '08:00',
               daily_off_time TEXT NOT NULL DEFAULT '20:00',
@@ -206,6 +217,13 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
             # 侧停机等未记录原因的情况，保活默认拉起）。stopped_at=标记时间。
             "ALTER TABLE accounts ADD COLUMN stop_reason TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE accounts ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0",
+            # 网卡实时流量（traffic_source=nic 时用）：旧库追加新列。
+            "ALTER TABLE accounts ADD COLUMN nic_used_gb REAL",
+            "ALTER TABLE accounts ADD COLUMN nic_in_used_gb REAL",
+            "ALTER TABLE accounts ADD COLUMN nic_used_month TEXT DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN nic_sampled_at INTEGER DEFAULT 0",
+            # 可用区 ZoneId：旧库追加新列（只用于前端显示区域+区字母）。
+            "ALTER TABLE accounts ADD COLUMN zone_id TEXT DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE groups ADD COLUMN interval_start_time TEXT",
             "ALTER TABLE groups ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
@@ -625,7 +643,7 @@ def _check_switch_mode(mode: str | None) -> str | None:
 
 
 def _norm_dynamic_interval(data: dict) -> dict:
-    """动态切换间隔（分钟）归一化：None/空/非法 = 不填（存 NULL，用默认 30）；
+    """切换时间（分钟）归一化：None/空/非法 = 不填（存 NULL，用默认 30）；
     小于 30 的钳到 30（动态切换最少 30 分钟一切换）；否则存正整数分钟。"""
     if "dynamic_interval_minutes" not in data:
         return data
@@ -1012,8 +1030,10 @@ def update_account(aid: int, data: dict) -> dict | None:
                "daily_schedule_enabled", "daily_on_time", "daily_off_time",
                "api_refresh_minutes",
                "traffic_used_gb", "instance_status", "public_ip",
+               "nic_used_gb", "nic_in_used_gb", "nic_used_month", "nic_sampled_at",
                "billing_month_cost", "billing_currency", "billing_balance",
                "billing_balance_currency", "instance_type", "instance_spec",
+               "zone_id",
                "billing_updated_at",
                "last_seen_at", "ddns_enabled"]
     sets = [(k, data[k]) for k in allowed if k in data]

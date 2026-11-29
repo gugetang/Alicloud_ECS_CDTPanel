@@ -215,6 +215,25 @@ def test_describe_instance_no_ip(monkeypatch):
     assert c.describe_instance()["public_ip"] == ""
 
 
+def test_describe_instance_returns_zone_id(monkeypatch):
+    """DescribeInstances 的 ZoneId 要返回，前端据此显示区域+区字母（如 香港 A）。"""
+    c = _describe_client(monkeypatch, {
+        "InstanceId": "i-demo000000000000001", "Status": "Running",
+        "ZoneId": "cn-hongkong-d",
+        "EipAddress": {"IpAddress": "47.242.211.195"},
+        "PublicIpAddress": {"IpAddress": []}})
+    assert c.describe_instance()["zone_id"] == "cn-hongkong-d"
+
+
+def test_describe_instance_no_zone_id(monkeypatch):
+    """没有 ZoneId 字段时为空串，不报错（SWAS/旧返回）。"""
+    c = _describe_client(monkeypatch, {
+        "InstanceId": "i-demo000000000000001", "Status": "Running",
+        "EipAddress": {"IpAddress": ""},
+        "PublicIpAddress": {"IpAddress": []}})
+    assert c.describe_instance()["zone_id"] == ""
+
+
 def _billing_client(site):
     from app.aliyun import AliyunClient
     c = object.__new__(AliyunClient)

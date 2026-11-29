@@ -164,6 +164,9 @@ def _public_account(a: dict, serving_map: dict[int, str] | None = None,
     # 流量显示保留 2 位小数（用量条/卡片/列表/日报都直接用它）。
     if out.get("traffic_used_gb") is not None:
         out["traffic_used_gb"] = round(float(out["traffic_used_gb"]), 2)
+    # 入站月累计同样保留 2 位小数（网卡来源时卡片上 ↓ 后面的值）；只显示用。
+    if out.get("nic_in_used_gb") is not None:
+        out["nic_in_used_gb"] = round(float(out["nic_in_used_gb"]), 2)
     if settings is None:
         settings = db.get_settings()
     # 原始值（NULL=跟随系统）：前端表单据此判断“跟随系统/自定义”；
@@ -760,7 +763,7 @@ def update_group(gid: int, body: dict, _: bool = Depends(_admin_required)):
         raise HTTPException(400, str(e))
     if not row:
         raise HTTPException(404, "分组不存在")
-    # 运行模式 / 切换模式（差值规则与阈值）/ 动态切换间隔变了 → 立即对比一次，
+    # 运行模式 / 切换模式（差值规则与阈值）/ 切换时间变了 → 立即对比一次，
     # 重新判断池内已选中的实例谁该服务（不等调度刷新）。
     if old is not None:
         _mode_keys = ("switch_mode", "switch_diff_mode", "switch_diff_pct",
@@ -921,6 +924,8 @@ def public_status():
         "exchange_rate_usd_cny": settings.get("exchange_rate_usd_cny"),
         "settlement_currency": settings.get("settlement_currency") or "USD",
         "protection_threshold_pct": settings.get("protection_threshold_pct"),
+        # 流量来源：公开概览也要按它决定流量格格式（网卡时 ↓入站 ↑出站）。
+        "traffic_source": scheduler._traffic_source(settings),
     }
     return payload
 
@@ -1365,7 +1370,7 @@ def put_settings(body: dict, _: bool = Depends(_admin_required)):
     _validate_settings(data)
     old = db.get_settings()
     new = db.set_settings(data)
-    # 全局运行模式 / 切换模式 / 动态切换间隔变了 → 立即对比一次
+    # 全局运行模式 / 切换模式 / 切换时间变了 → 立即对比一次
     _mode_keys = ("switch_mode", "switch_diff_mode", "switch_diff_pct",
                   "switch_diff_gb", "dynamic_interval_minutes")
     if any(old.get(k) != new.get(k) for k in _mode_keys):
@@ -1484,6 +1489,8 @@ def _validate_settings(data: dict) -> None:
             raise HTTPException(400, "timezone 必须是合法的 IANA 时区名，如 Asia/Shanghai")
     if "settlement_currency" in data and data["settlement_currency"] not in ("USD", "CNY"):
         raise HTTPException(400, "settlement_currency 只能是 USD/CNY")
+    if "traffic_source" in data and data["traffic_source"] not in ("cdt", "nic"):
+        raise HTTPException(400, "traffic_source 只能是 cdt/nic")
     if "exchange_rate_usd_cny" in data:
         try:
             r = float(data["exchange_rate_usd_cny"])

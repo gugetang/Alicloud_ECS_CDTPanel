@@ -321,13 +321,25 @@ def test_region_label_is_quyu_and_value_is_abbr():
     assert '"ap-northeast-2": "SEL"' in tsx
     assert 'const regionAbbr = (r: string | null | undefined): string => {' in tsx
     assert 'return REGION_ABBR[r] ?? r;' in tsx
-    # 列表与卡片的值都走 regionAbbr，不再直接显示完整 region_id
-    assert tsx.count('<b>{regionAbbr(a.region)}</b>') == 2  # 运行概览卡片、实例管理卡片
-    assert tsx.count('<td>{regionAbbr(a.region)}</td>') == 2  # 运行概览列表、实例管理列表
+    # 列表与卡片的值都走 regionWithZone（本地化区域名 + 空格 + 大写区字母，
+    # 如中文“香港 A”、英文“Hong Kong A”），不再直接显示完整 region_id；
+    # 查不到区字母时只显示区域名。下拉选项是选区域（无实例），仍用缩写。
+    assert tsx.count('<b>{regionWithZone(a)}</b>') == 2  # 运行概览卡片、实例管理卡片
+    assert tsx.count('<td>{regionWithZone(a)}</td>') == 2  # 运行概览列表、实例管理列表
+    assert tsx.count('<b>{regionAbbr(a.region)}</b>') == 0
+    assert tsx.count('<td>{regionAbbr(a.region)}</td>') == 0
     assert '{a.region as string}' not in tsx
-    # 复制配置摘要与下拉选项也用缩写
-    assert '${regionAbbr(a.region)}' in tsx
+    # 复制配置摘要也用 regionWithZone；下拉选项仍用缩写
+    assert '${regionWithZone(a)}' in tsx
+    assert '${regionAbbr(a.region)}' not in tsx
     assert '{t(r.local_name)}（{regionAbbr(r.region_id)}）' in tsx
+    # regionWithZone：区字母取 ZoneId 最后一个字母、统一大写、前面一个空格；
+    # 区域名取 BUILTIN_REGIONS 的 local_name（“中国香港”去“中国”前缀→“香港”），经 t() 翻译。
+    assert 'const regionWithZone = (a: Any): string => {' in tsx
+    assert 'letter = last.toUpperCase()' in tsx
+    assert '`${base} ${letter}`' in tsx
+    assert 'base.replace(/^中国/, "")' in tsx
+    assert 'BUILTIN_REGIONS.find((x) => x.region_id === r)' in tsx
     # i18n：区域键齐全，旧“地域”键已删除
     i18n = (root / "web" / "src" / "i18n.ts").read_text(encoding="utf-8")
     assert '区域: "Region"' in i18n and '  地域:' not in i18n

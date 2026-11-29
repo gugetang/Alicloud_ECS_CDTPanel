@@ -132,10 +132,11 @@ python -m app.main            # 监听 0.0.0.0:1999，数据在 ./data
 
 - **实例状态 / 开机 / 停机 / 重启 / 查区域**：`AliyunECSFullAccess`；轻量服务器再加 `AliyunSWASOpenFullAccess`
 - **读取流量**：`AliyunCDTFullAccess`
+- **读取网卡实时流量**（流量来源选“网卡实时”时才需要）：`AliyunCloudMonitorFullAccess`
 - **读取费用**：`AliyunBSSFullAccess`
 - **一键更换 EIP**：`AliyunEIPFullAccess`；旧 EIP 在共享带宽包里时再加 `AliyunVPCFullAccess`
 
-想最小权限就用自定义策略，只给这些操作：`ecs:DescribeInstances`、`ecs:StartInstance`、`ecs:StopInstance`、`ecs:RebootInstance`、`ecs:DescribeRegions`、`swas:ListInstances`、`swas:StartInstance`、`swas:StopInstance`、`swas:RebootInstance`、`cdt:ListCdtInternetTraffic`、`bssapi:DescribeInstanceBill`、`bssapi:QueryBillOverview`、`bssapi:QueryAccountBalance`、`vpc:DescribeEipAddresses`、`vpc:AllocateEipAddress`、`vpc:UnassociateEipAddress`、`vpc:AssociateEipAddress`、`vpc:ModifyEipAddressAttribute`、`vpc:ReleaseEipAddress`、`vpc:RemoveCommonBandwidthPackageIp`、`vpc:AddCommonBandwidthPackageIp`（后两个只在旧 EIP 在共享带宽包里时用）。
+想最小权限就用自定义策略，只给这些操作：`ecs:DescribeInstances`、`ecs:StartInstance`、`ecs:StopInstance`、`ecs:RebootInstance`、`ecs:DescribeRegions`、`swas:ListInstances`、`swas:StartInstance`、`swas:StopInstance`、`swas:RebootInstance`、`cdt:ListCdtInternetTraffic`、`cms:DescribeMetricList`（网卡实时流量来源才需要）、`bssapi:DescribeInstanceBill`、`bssapi:QueryBillOverview`、`bssapi:QueryAccountBalance`、`vpc:DescribeEipAddresses`、`vpc:AllocateEipAddress`、`vpc:UnassociateEipAddress`、`vpc:AssociateEipAddress`、`vpc:ModifyEipAddressAttribute`、`vpc:ReleaseEipAddress`、`vpc:RemoveCommonBandwidthPackageIp`、`vpc:AddCommonBandwidthPackageIp`（后两个只在旧 EIP 在共享带宽包里时用）。
 
 DNS 切换不走阿里云：Cloudflare API Token 要有对应 Zone 的 DNS 编辑权限。
 

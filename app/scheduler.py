@@ -152,8 +152,53 @@ def _flag_dt(key: str) -> dt.datetime | None:
         return None
 
 
+def _traffic_source(settings: dict) -> str:
+    """生效的流量来源：只认 cdt/nic，其它值（旧备份带入的非法值）回退 cdt。"""
+    v = (settings.get("traffic_source") or "cdt").strip().lower()
+    return v if v in ("cdt", "nic") else "cdt"
+
+
+def _accumulate_nic(a: dict, out_bps: float | None, in_bps: float | None,
+                    now_ts: int, month: str) -> tuple[float | None, float | None]:
+    """网卡月累计：出/入方向速率 × 实际间隔秒 / 8 折算字节，各自加到本月累计并写库。
+    跨月归零（新月从 0 起）；某方向读不到时该方向累计不动，返回库里上次的累计
+    （从未读到过返回 None）。间隔按上次采样到现在算（首轮按 60 秒），
+    上限 1 小时防面板停机后按高峰速率暴涨。两个方向共用同一次采样时间和间隔。
+    入站只累计、不参与任何判断（traffic_used_gb 仍只用出站累计）。"""
+    prev_out = a.get("nic_used_gb")
+    prev_in = a.get("nic_in_used_gb")
+    prev_month = a.get("nic_used_month") or ""
+    prev_at = a.get("nic_sampled_at") or 0
+    if out_bps is None and in_bps is None:
+        if prev_month and prev_month != month:
+            db.update_account(a["id"], {"nic_used_gb": 0.0,
+                                        "nic_in_used_gb": 0.0,
+                                        "nic_used_month": month})
+            return 0.0, 0.0
+        return prev_out, prev_in
+    base_out = 0.0 if prev_month != month else (prev_out or 0.0)
+    base_in = 0.0 if prev_month != month else (prev_in or 0.0)
+    elapsed = now_ts - prev_at if prev_at else 60
+    elapsed = max(0, min(elapsed, 3600))
+    add = elapsed / 8.0 / (1024 ** 3)
+    new_out = base_out if out_bps is None else base_out + float(out_bps) * add
+    new_in = base_in if in_bps is None else base_in + float(in_bps) * add
+    db.update_account(a["id"], {"nic_used_gb": new_out,
+                                "nic_in_used_gb": new_in,
+                                "nic_used_month": month,
+                                "nic_sampled_at": now_ts})
+    return new_out, new_in
+
+
 def _refresh_one(a: dict, settings: dict) -> None:
-    """刷新单个账户的云快照并写回 DB（DescribeInstances + CDT 流量 + BSS）。"""
+    """刷新单个账户的云快照并写回 DB（DescribeInstances + CDT 流量 + BSS）。
+    两路流量每轮都读：CDT 接口（ListCdtInternetTraffic）和网卡实时
+    （云监控 InternetOutRate / InternetInRate，出、入各调一次）。
+    网卡月累计每轮都累（与 traffic_source 无关），这样切到网卡时累计已是热的，
+    切换立即生效。入站只累计、只显示，不计入月用量、不参与任何判断。
+    生效值按 traffic_source 选（nic=网卡出方向月累计，cdt=CDT 接口值），
+    写入 traffic_used_gb；显示/引擎/报警/采样只读 traffic_used_gb，
+    其余逻辑一律不动。"""
     secret = decrypt_secret(a.get("access_key_secret_enc") or "")
     if not a.get("access_key_id") or not secret or not a.get("instance_id"):
         return
@@ -161,14 +206,31 @@ def _refresh_one(a: dict, settings: dict) -> None:
         client = AliyunClient(a, secret)
         inst = client.describe_instance()
         used = client.get_traffic_gb()
+        now_ts = int(time.time())
+        month = _month_key(_now())
+        # 网卡实时（云监控）：每轮都读出、入两个方向；查询失败只记 warning，
+        # 本轮不累计、不阻断调度，CDT 值照常用。
+        out_bps = in_bps = None
+        try:
+            out_bps, in_bps = client.get_nic_rates_bps()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("网卡流量查询失败（%s，本轮不累计）: %s",
+                        a["name"], brief_error(exc))
+        nic_gb, _nic_in_gb = _accumulate_nic(a, out_bps, in_bps, now_ts, month)
+        # 生效值：nic 选网卡出方向月累计（从未读到过则未知），cdt 选 CDT 接口值。
+        effective = nic_gb if _traffic_source(settings) == "nic" else used
         updates: dict = {"instance_status": inst["status"],
                          "public_ip": inst["public_ip"],
-                         "traffic_used_gb": used,
-                         "last_seen_at": int(time.time())}
+                         "traffic_used_gb": effective,
+                         "last_seen_at": now_ts}
         if inst.get("instance_type"):
             # 只存 API 返回的原始规格；友好的 2C0.5G 式显示规格
             # 由用户在 instance_spec 里填，程序不凭空编造
             updates["instance_type"] = inst["instance_type"]
+        if inst.get("zone_id"):
+            # 可用区 ZoneId（如 cn-hongkong-a）：只用于前端显示区域+区字母；
+            # 读不到（SWAS）时不覆盖库里已有的值。
+            updates["zone_id"] = inst["zone_id"]
         if settings.get("billing_enabled", "1") == "1":
             # B-08：账单周期按用户设置的调度时区算，不再硬编码 Asia/Shanghai。
             tz_name = (settings.get("timezone") or "Asia/Shanghai").strip()
@@ -190,14 +252,16 @@ def _refresh_one(a: dict, settings: dict) -> None:
             # 排除只到下一次 API 流量刷新为止：本次刷新显示用量在阈值内就
             # 清标记、重新加入默认拉起（本轮调度随即拉起）；用量仍在阈值外
             # 则继续排除。判断见 _stop_exclusion_lifted。
-            _reason = _stop_exclusion_lifted(a, used, settings)
+            _reason = _stop_exclusion_lifted(a, effective, settings)
             if _reason:
                 db.clear_stop_reason(a["id"])
                 msg = (f"{a['name']} {_reason}，重新加入保活拉起")
                 db.add_event("keepalive_rejoin", "流量更新，重新加入保活",
                              msg, account_id=a["id"])
                 log.info("保活重新加入 %s：%s", a["name"], _reason)
-        db.add_traffic_sample(a["id"], used, _month_key(_now()))
+        # 流量采样记生效值（与显示/判断一致）；生效值未知时不记采样。
+        if effective is not None:
+            db.add_traffic_sample(a["id"], effective, month)
     except AliyunError as exc:
         # 保守：查不到就把流量记未知（None），引擎不会据此停机/切换
         db.update_account(a["id"], {"traffic_used_gb": None,

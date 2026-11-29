@@ -78,7 +78,7 @@ class GroupView:
     switch_diff_gb: float | None = None
     switch_diff_pct: float | None = None
     time_switch_mode: str | None = None
-    # 动态切换间隔（分钟）：仅 dynamic 模式用；None=用默认 30，最少 30
+    # 切换时间（分钟）：仅 dynamic 模式用；None=用默认 30，最少 30
     dynamic_interval_minutes: int | None = None
     # 阈值策略（分组级）：None/""=继承全局设置；exclusion_action=none/stop/
     # stop_charging，recovery_action=start/keep_stopped
@@ -169,7 +169,7 @@ class Config:
     interval_hours: int = 6               # 1/2/3/4/6/12/24；0=用自定义分钟数
     custom_interval_minutes: int = 0
     interval_start_time: str = "00:00:00"  # 间隔切换的开始时间（锚点）：切换时刻=开始时间+k*间隔
-    # 动态切换间隔（分钟）：仅 dynamic 模式用；默认 30，最少 30
+    # 切换时间（分钟）：仅 dynamic 模式用；默认 30，最少 30
     dynamic_interval_minutes: int = 30
     fallback_address: str = "fallback.example.xyz"
     # 阈值恢复动作（全局设置 threshold_recovery_action）：start=恢复时拉起、

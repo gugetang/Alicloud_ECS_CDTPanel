@@ -330,7 +330,7 @@ def test_group_diff_mode_and_interval_change_requests(tmpdb, monkeypatch):
     r = client.put(f"/api/groups/{g['id']}", json={"switch_diff_mode": "gb"})
     assert r.status_code == 200, r.text
     assert len(calls) == 1
-    # 动态切换间隔 30 → 60：再触发一次
+    # 切换时间 30 → 60：再触发一次
     r = client.put(f"/api/groups/{g['id']}",
                    json={"dynamic_interval_minutes": 60})
     assert r.status_code == 200, r.text

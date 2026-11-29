@@ -67,8 +67,9 @@ nav button.active { border:2px solid var(--accent); font-weight:600; padding:7px
 .dash-overview .dash-green:hover, .dash-overview .dash-green:active, .dash-overview .dash-green.selected { border-color:var(--dot-green); }
 .dash-overview .dash-yellow:hover, .dash-overview .dash-yellow:active, .dash-overview .dash-yellow.selected { border-color:var(--dot-yellow); }
 .dash-overview .dash-red:hover, .dash-overview .dash-red:active, .dash-overview .dash-red.selected { border-color:var(--dot-red); }
-/* 服务器卡片一行一个（运行概览与实例管理共用） */
+/* 服务器卡片：手机端一行一个，电脑端一行两个（运行概览与实例管理共用） */
 .grid2 { display:grid; grid-template-columns:1fr; gap:16px; }
+@media (min-width:801px){ .grid2{grid-template-columns:repeat(2, minmax(0,1fr));} }
 .big { font-size:14px; font-weight:700; }
 /* 流量大数字：只有数值加粗，单位 G 与百分比不加粗（.big 本身是 700）。 */
 .big .plain { font-weight:400; }
@@ -267,6 +268,8 @@ header .btn, header .icon-btn { min-height:30px; }
 .btn.ghost:hover { font-weight:600; border-color:var(--accent); }
 .btn:disabled { opacity:.5; cursor:default; }
 .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+/* 实例设置区域行：只在电脑端下拉框与两个按钮同一行；手机端上下堆叠（下拉框独占一行，两个按钮并排在下一行）。 */
+@media (max-width:800px){ .row.region-row{ display:block; } .row.region-row > *{ margin-top:6px; } .row.region-row > *:first-child{ margin-top:0; } }
 /* 列表视图操作列（实例/域名）：齿轮 + 图标按钮横排不换行，按钮不收缩；
    列宽不够时由表格横向滚动承接（table 已有 overflow-x:auto）。 */
 .list-actions { flex-wrap:nowrap; white-space:nowrap; }

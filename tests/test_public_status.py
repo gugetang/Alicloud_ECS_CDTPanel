@@ -47,7 +47,7 @@ def test_public_status_open_before_setup(client):
     assert set(body["settings"].keys()) == {
         "site_name", "site_logo", "site_intro",
         "exchange_rate_usd_cny", "settlement_currency",
-        "protection_threshold_pct",
+        "protection_threshold_pct", "traffic_source",
     }
 
 
@@ -113,7 +113,7 @@ def test_public_status_narrowed_after_setup(client):
     assert set(s.keys()) == {
         "site_name", "site_logo", "site_intro",
         "exchange_rate_usd_cny", "settlement_currency",
-        "protection_threshold_pct",
+        "protection_threshold_pct", "traffic_source",
     }
     assert s["site_name"] == "CDT 面板"
     # 没上传过 logo，但仓库默认 logo 存在，公开概览也显示默认 logo，所以是真

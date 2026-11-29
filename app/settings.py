@@ -34,7 +34,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # 切换差值模式：percent 按使用率差值(%)；gb 按已用流量差值(GB)
     "switch_diff_mode": "percent",
     "switch_diff_gb": "10",
-    # 动态切换间隔（分钟）：动态模式的默认间隔，分组未填时继承这里；
+    # 切换时间（分钟）：动态模式的默认间隔，分组未填时继承这里；
     # 默认 30，最少 30（小于 30 按 30 算，见 engine.from_settings）。
     "dynamic_interval_minutes": "30",
     "exclusion_action": "none",          # none | stop | stop_charging
@@ -47,6 +47,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # check_interval_minutes（旧值迁移到新字段，读时以新字段为准）。
     "api_refresh_minutes": "5",
     "check_interval_minutes": "5",
+    # 流量来源：cdt=CDT 接口（默认，现有行为）；nic=网卡实时（云监控）。
+    # 两路流量每轮都读，切换后显示和判断立即跟着走，不用等数据。
+    "traffic_source": "cdt",
     "night_optimize_enabled": "1",
     "night_window_start": "00:00",
     "night_window_end": "04:00",

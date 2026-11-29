@@ -175,6 +175,14 @@ const fmtCost = (v: number | string | null | undefined) => {
 // 流量“已用 / 额度 G”后面加的百分比（用后端已算好的 usage_rate，2 位小数；
 // 流量未知、usage_rate 为 null 时不加括号）。
 const trafficPct = (a: Any) => a.usage_rate != null ? ` (${Number(a.usage_rate).toFixed(2)}%)` : "";
+// 流量格：网卡来源时同时显示入站/出站（↓入站 ↑出站），入站只显示、不计入用量；
+// 百分比仍按出站/额度（后端 usage_rate 只按 traffic_used_gb 算）。CDT 来源保持单值。
+// 两个数值都算已用值，都加粗；配额/单位/百分比不加粗。
+const trafficCell = (a: Any, isNic: boolean) => isNic ? (
+  <><b>↓{fmtGb(a.nic_in_used_gb)}</b> <b>↑{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</>
+) : (
+  <><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</>
+);
 // 版本号显示：标签版（如 v1.1.0、v1.1.0-2-g53f14a3）完整显示；
 // 提交 SHA（十六进制，不以 v 开头）只取前 7 位；"dev" 原样显示。
 const shortVersion = (v: string | null | undefined) => {
@@ -188,9 +196,11 @@ const maskIp = (ip: string | null | undefined) => {
 };
 // 实例 ID 脱敏：只显示前 6 位，后面用 *** 代替。ECS 是 i- + 6 位
 //（如 i-j6ccop***），SWAS 等非 i- 开头的 ID 只显示前 6 位。
-const maskInstanceId = (id: string | null | undefined): string => {
+const maskInstanceId = (id: string | null | undefined, chars = 6): string => {
   if (!id) return "—";
-  return id.startsWith("i-") ? `${id.slice(0, 8)}***` : `${id.slice(0, 6)}***`;
+  // i- 开头显示 "i-" + 前 chars 位，其余显示前 chars 位，后面 ***。
+  // 概览页只显示前 4 位（idChars={4}），实例管理页保持默认 6 位。
+  return id.startsWith("i-") ? `${id.slice(0, 2 + chars)}***` : `${id.slice(0, chars)}***`;
 };
 // 日志详情里的数字用主题色显示：按数字分段，数字段包一层主题色 span，其余文字不动。
 const accentNums = (s: string) => String(s ?? "").split(/(\d+)/g).map((p, i) =>
@@ -437,26 +447,26 @@ function InstanceForm({ account, settings, count, groups, onDone, onCancel, onAu
             { value: "cn", label: t("国内站（CNY）") },
           ]} onChange={setSite} /></div>
         <div><label className="req">{t("区域 *")}</label>
-          <select value={regionCustom ? "__custom" : region} onChange={(e) => {
-            if (e.target.value === "__custom") { setRegionCustom(true); setRegionCustomVal(region); }
-            else { setRegionCustom(false); setRegion(e.target.value); }
-          }}>
-            {ownedOptions.length > 0 && (
-              <optgroup label={t("已有实例所在区域")}>
-                {ownedOptions.map((r) => <option key={r.region_id} value={r.region_id}>{t(r.local_name)}（{regionAbbr(r.region_id)}）</option>)}
+          <div className="row region-row">
+            <select value={regionCustom ? "__custom" : region} onChange={(e) => {
+              if (e.target.value === "__custom") { setRegionCustom(true); setRegionCustomVal(region); }
+              else { setRegionCustom(false); setRegion(e.target.value); }
+            }} style={{ flex: 1, minWidth: 0 }}>
+              {ownedOptions.length > 0 && (
+                <optgroup label={t("已有实例所在区域")}>
+                  {ownedOptions.map((r) => <option key={r.region_id} value={r.region_id}>{t(r.local_name)}（{regionAbbr(r.region_id)}）</option>)}
+                </optgroup>
+              )}
+              <optgroup label={t("全部可用区域")}>
+                {allOptions.map((r) => <option key={r.region_id} value={r.region_id}>{t(r.local_name)}（{regionAbbr(r.region_id)}）</option>)}
               </optgroup>
-            )}
-            <optgroup label={t("全部可用区域")}>
-              {allOptions.map((r) => <option key={r.region_id} value={r.region_id}>{t(r.local_name)}（{regionAbbr(r.region_id)}）</option>)}
-            </optgroup>
-            {!regionKnown && !regionCustom && <option value={region}>{regionAbbr(region)}{t("（当前值）")}</option>}
-            <option value="__custom">{t("自定义…")}</option>
-          </select>
-          {regionCustom && <input value={regionCustomVal} onChange={(e) => setRegionCustomVal(e.target.value)} placeholder={t("区域 ID，如 cn-hongkong")} style={{ marginTop: 6 }} />}
-          <div className="row">
+              {!regionKnown && !regionCustom && <option value={region}>{regionAbbr(region)}{t("（当前值）")}</option>}
+              <option value="__custom">{t("自定义…")}</option>
+            </select>
             <button className="btn ghost" onClick={autoDiscover} disabled={formBusy} title={t("自动发现")}>{t("自动发现")}</button>
-            <button className="btn ghost" onClick={() => loadRegions(true)} disabled={formBusy}>{t("重新拉取区域列表")}</button>
-          </div></div>
+            <button className="btn ghost" onClick={() => loadRegions(true)} disabled={formBusy}>{t("更新区域")}</button>
+          </div>
+          {regionCustom && <input value={regionCustomVal} onChange={(e) => setRegionCustomVal(e.target.value)} placeholder={t("区域 ID，如 cn-hongkong")} style={{ marginTop: 6 }} />}</div>
         <div><label>{t("参数设置")}</label>
           <Seg value={paramMode} options={[
             { value: "follow", label: t("跟随系统"), title: t("流量额度和阈值继承全局设置") },
@@ -804,7 +814,7 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
   const [diffMode, setDiffMode] = useState((g.switch_diff_mode ?? settings.switch_diff_mode ?? "percent") as string);
   const [diffPct, setDiffPct] = useState(String(g.switch_diff_pct ?? settings.switch_diff_pct ?? 10));
   const [diffGb, setDiffGb] = useState(String(g.switch_diff_gb ?? settings.switch_diff_gb ?? 10));
-  // 动态切换间隔（分钟）：后端存分钟；30/60/90 为预设，0=自定义；未填默认 30。
+  // 切换时间（分钟）：后端存分钟；30/60/90 为预设，0=自定义；未填默认 30。
   // 分组未填时显示全局值（跟随系统时面板里看到的就是实际生效值）。
   const _gdm = Number(g.dynamic_interval_minutes ?? (settings as Any)?.dynamic_interval_minutes ?? 0) || 0;
   const [dynInterval, setDynInterval] = useState(g.dynamic_interval_minutes == null ? "follow" : "0");
@@ -981,9 +991,9 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
           {effMode === "dynamic" && (
             <div style={{ marginTop: 12 }}>
               <div className="form2">
-                <div><label className="lbl" style={{ paddingLeft: "2em" }}>{t("动态切换间隔")}</label>
+                <div><label className="lbl" style={{ paddingLeft: "2em" }}>{t("切换时间")}</label>
                   <div style={{ paddingLeft: "2em" }}><Seg value={dynInterval} options={[
-                    { value: "follow", label: t("跟随系统"), title: t("动态切换间隔继承全局设置") },
+                    { value: "follow", label: t("跟随系统"), title: t("切换时间继承全局设置") },
                     { value: "0", label: t("自定义"), sub: dynInterval === "0" && (Number(dynCustVal) || 0) > 0 ? `${dynCustVal} ${t("分钟")}` : undefined },
                   ]} onChange={(v) => {
                     if (v === "follow") { setDynInterval("follow"); savePatch({ dynamic_interval_minutes: null }); return; }
@@ -992,7 +1002,7 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
                   }} /></div></div>
               </div>
               {showDynCustom && (
-                <CustomValueDialog title={t("自定义动态切换间隔")} label={t("间隔（分钟，最少 30）")} cancel={t("取消")} ok={t("确定")}
+                <CustomValueDialog title={t("自定义切换时间")} label={t("间隔（分钟，最少 30）")} cancel={t("取消")} ok={t("确定")}
                   onSave={() => { const v = Math.max(30, Number(dynCustomVal) || 30); setDynCustVal(String(v)); setDynInterval("0"); savePatch({ dynamic_interval_minutes: v }); setShowDynCustom(false); }}
                   onClose={() => setShowDynCustom(false)}>
                   <input type="number" min={30} value={dynCustomVal} onChange={(e) => setDynCustomVal(e.target.value)} style={{ width: "100%", maxWidth: 120 }} />
@@ -1691,13 +1701,30 @@ export default function App() {
     </span>);
   };
   // 实例 ID 显示：脱敏（i- + 6 位，后面 ***）+ 复制按钮（复制完整 ID，
-  // 和 IP 复制一样）。卡片与列表共用。
-  const IdView = ({ a }: { a: Any }) => {
+  // 和 IP 复制一样）。卡片与列表共用；运行概览卡片不显示复制按钮（copy={false}）。
+  const IdView = ({ a, copy = true, idChars = 6 }: { a: Any; copy?: boolean; idChars?: number }) => {
     const id = (a.instance_id as string) || "";
     return (<span style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
-      <span>{maskInstanceId(id)}</span>
-      {id ? <button className="btn ghost" style={{ padding: "1px 6px", fontSize: 12, lineHeight: 1.4 }} title={t("复制实例 ID")} onClick={(e) => { e.stopPropagation(); void copyInstanceId(id); }}>⧉</button> : null}
+      <span>{maskInstanceId(id, idChars)}</span>
+      {copy && id ? <button className="btn ghost" style={{ padding: "1px 6px", fontSize: 12, lineHeight: 1.4 }} title={t("复制实例 ID")} onClick={(e) => { e.stopPropagation(); void copyInstanceId(id); }}>⧉</button> : null}
     </span>);
+  };
+  // 区域显示：本地化区域名 + 空格 + 大写区字母，如中文“香港 A”、英文“Hong Kong A”；
+  // 取不到 ZoneId 时只显示区域名。区域名取 BUILTIN_REGIONS 的 local_name（“中国香港”去
+  // “中国”前缀→“香港”），经 t() 翻译（英文 “Hong Kong”）；查不到时回退缩写 regionAbbr。
+  // 区字母取 ZoneId 最后一个字母（cn-hongkong-a → A，ap-northeast-2a → A），统一大写。
+  const regionWithZone = (a: Any): string => {
+    const z = (a.zone_id as string) || "";
+    const r = (a.region as string) || "";
+    let letter = "";
+    if (z && z !== r) {
+      const last = z.slice(-1);
+      if (/^[a-zA-Z]$/.test(last)) letter = last.toUpperCase();
+    }
+    const entry = BUILTIN_REGIONS.find((x) => x.region_id === r);
+    let base = entry ? t(entry.local_name) : regionAbbr(r);
+    if (typeof base === "string") base = base.replace(/^中国/, "");
+    return letter ? `${base} ${letter}` : base;
   };
   // 概览视图：卡片 / 列表（运行概览）；实例列表另有 acctViewMode，各自独立
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
@@ -2286,6 +2313,8 @@ export default function App() {
   const [sDynCustVal, setSDynCustVal] = useState("30");
   const [sRefresh, setSRefresh] = useState("5");
   const [sRefreshCustVal, setSRefreshCustVal] = useState("5");
+  // 流量来源：cdt=CDT 接口（默认），nic=网卡实时（云监控）。
+  const [sTrafficSource, setSTrafficSource] = useState("cdt");
   // 全局自定义对话框：点“自定义”弹出，保存后隐藏，再点又弹出。
   const [showSIntervalCustom, setShowSIntervalCustom] = useState(false);
   const [showSDynCustom, setShowSDynCustom] = useState(false);
@@ -2316,6 +2345,7 @@ export default function App() {
     else if (rn > 0) { setSRefresh("custom"); setSRefreshCustVal(String(rn)); }
     else { setSRefresh("5"); setSRefreshCustVal("5"); }
     setSCurrency(settings.settlement_currency === "CNY" ? "CNY" : "USD");
+    setSTrafficSource(settings.traffic_source === "nic" ? "nic" : "cdt");
   }, [settings]);
 
   // 自定义间隔单位换算：后端存的一律是分钟；分钟 1 / 小时 60 / 天 1440。
@@ -2348,6 +2378,7 @@ export default function App() {
       // 让后端已有的暂停逻辑直接生效。
       scheduler_paused: sRefresh === "0" ? "1" : "0",
       settlement_currency: sCurrency,
+      traffic_source: sTrafficSource,
       exchange_rate_usd_cny: String(settings.exchange_rate_usd_cny ?? "6.6719"),
       ...ddnsPatch(),
     };
@@ -2407,6 +2438,8 @@ export default function App() {
   // 本月流量卡片：总额度与已用占比（总额度为 0 时不显示百分比）。
   const totalQuota = accounts.reduce((s, a) => s + ((a.quota_gb as number) ?? 200), 0);
   const totalUsedPct = totalQuota > 0 ? ((status?.total_used_gb ?? 0) / totalQuota * 100) : null;
+  // 流量来源：网卡时流量格显示 ↓入站 ↑出站（入站只显示）；CDT 时单值。
+  const isNicTraffic = (settings as Any)?.traffic_source === "nic";
 
   // 当前费用卡片：按结算货币 + 汇率换算成单一货币显示；
   // 汇率缺失/无效、或账单含 USD/CNY 以外币种时，回退按币种分别显示。
@@ -2658,11 +2691,11 @@ export default function App() {
                     </div>
                     <div className="server-card-body">
                       <div className="stats">
-                        <div className="stat stat-detail"><span>{t("实例")}</span><b><IdView a={a} /></b></div>
-                        <div className="stat"><span>{t("区域")}</span><b>{regionAbbr(a.region)}</b></div>
+                        <div className="stat stat-detail"><span>{t("实例")}</span><b><IdView a={a} copy={false} idChars={4} /></b></div>
+                        <div className="stat"><span>{t("区域")}</span><b>{regionWithZone(a)}</b></div>
                         <div className="stat stat-ip"><span>IP</span><b><IpView a={a} copy={false} /></b></div>
                         <div className="stat stat-detail"><span>{t("站点")}</span><b>{a.site === "cn" ? t("中国站") : t("国际站")}</b></div>
-                        <div className="stat"><span>{t("流量")}</span><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</div>
+                        <div className="stat"><span>{t("流量")}</span>{trafficCell(a, isNicTraffic)}</div>
                         <div className="stat"><span>{t("费用")}</span><b>{fmtCost(a.billing_month_cost)} {a.billing_currency || ""}</b></div>
                       </div>
                     </div>
@@ -2670,14 +2703,14 @@ export default function App() {
                 ))}
               </div>
             ) : (
-              <div className="table-wrap"><table className="overview-table"><thead><tr><th>{t("服务器")}</th><th>{t("区域")}</th><th>IP</th><th>{t("站点")}</th><th>{t("已用 / 月度流量额度")}</th><th>{t("实时费用")}</th><th>{t("阈值")}</th></tr></thead>
+              <div className="table-wrap"><table className="overview-table"><thead><tr><th>{t("服务器")}</th><th>{t("区域")}</th><th>IP</th><th>{t("站点")}</th><th>{t("流量")}</th><th>{t("实时费用")}</th><th>{t("阈值")}</th></tr></thead>
                 <tbody>{sortAccountsByGroup(accounts, dashSort).map((a) => (
                   <tr key={a.id as number} className={selectedCardId === a.id ? "selected" : ""} onClick={() => toggleCardSelected(a.id as number)}>
                     <td>{dotEl(a.status_dot, a.status_detail || a.status_label || "")}<b>{a.name as string}</b></td>
-                    <td>{regionAbbr(a.region)}</td>
+                    <td>{regionWithZone(a)}</td>
                     <td><IpView a={a} copy={false} /></td>
                     <td>{a.site === "cn" ? t("中国站") : t("国际站")}</td>
-                    <td style={{ whiteSpace: "nowrap" }}><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{trafficCell(a, isNicTraffic)}</td>
                     <td>{fmtCost(a.billing_month_cost)} {a.billing_currency || ""}</td>
                     <td>{a.protection_threshold_pct ?? settings.protection_threshold_pct ?? 95}%</td>
                   </tr>
@@ -2707,10 +2740,10 @@ export default function App() {
               <div className="server-card-body">
                 <div className="stats">
                   <div className="stat stat-detail"><span>{t("实例")}</span><b><IdView a={a} /></b></div>
-                  <div className="stat"><span>{t("区域")}</span><b>{regionAbbr(a.region)}</b></div>
+                  <div className="stat"><span>{t("区域")}</span><b>{regionWithZone(a)}</b></div>
                   <div className="stat stat-ip"><span>IP</span><b><IpView a={a} /></b></div>
                   <div className="stat stat-detail"><span>{t("站点")}</span><b>{a.site === "cn" ? t("中国站") : t("国际站")}</b></div>
-                  <div className="stat"><span>{t("流量")}</span><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</div>
+                  <div className="stat"><span>{t("流量")}</span>{trafficCell(a, isNicTraffic)}</div>
                   <div className="stat"><span>{t("费用")}</span><b>{fmtCost(a.billing_month_cost)} {a.billing_currency || ""}</b></div>
                 </div>
               </div>
@@ -2732,10 +2765,10 @@ export default function App() {
                 <td title={t("拖动排序")}>⠿</td>
                 <td>{dotEl(a.status_dot, a.status_detail || a.status_label || "")}<b>{a.name as string}</b> <span className={statusPillClass(a.status_dot)}>{a.status_label ? trStatus(a.status_label, lang) : (a.instance_status || t("未知"))}</span>{a.evicted ? <span className="pill gray" style={{ marginLeft: 6 }}>{t("已跳出")}</span> : null}</td>
                 <td><IdView a={a} /></td>
-                <td>{regionAbbr(a.region)}</td>
+                <td>{regionWithZone(a)}</td>
                 <td><IpView a={a} /></td>
                 <td>{a.site === "cn" ? t("中国站") : t("国际站")}</td>
-                <td style={{ whiteSpace: "nowrap" }}><b>{fmtGb(a.traffic_used_gb)}</b> / {a.quota_gb ?? 200} G{trafficPct(a)}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{trafficCell(a, isNicTraffic)}</td>
                 <td>{fmtCost(a.billing_month_cost)} {a.billing_currency || ""}</td>
                 <td>{a.protection_threshold_pct ?? settings.protection_threshold_pct ?? 95}%</td>
                 <td style={{ whiteSpace: "nowrap" }}><div className="row list-actions" onClick={(e) => e.stopPropagation()} style={{ gap: 6, flexWrap: "nowrap" }}>
@@ -2962,7 +2995,7 @@ export default function App() {
             {sMode === "dynamic" && (
             <div style={{ marginTop: 12 }}>
               <div className="form2">
-                <div><label className="lbl" style={{ paddingLeft: "2em" }}>{t("动态切换间隔")}</label>
+                <div><label className="lbl" style={{ paddingLeft: "2em" }}>{t("切换时间")}</label>
                   <div style={{ paddingLeft: "2em" }}><Seg value={sDynInterval} options={[
                     { value: "30", label: t("30 分钟") }, { value: "60", label: t("60 分钟") },
                     { value: "90", label: t("90 分钟") },
@@ -2970,7 +3003,7 @@ export default function App() {
                   ]} onChange={(v) => { if (v === "0") { setSDynCustVal(String(Math.max(30, Number(sDynCustVal) || 30))); setShowSDynCustom(true); return; } setSDynInterval(v); saveParamSettings({ dynamic_interval_minutes: Number(v) }); }} /></div></div>
               </div>
               {showSDynCustom && (
-                <CustomValueDialog title={t("自定义动态切换间隔")} label={t("自定义间隔（分钟，最少 30）")} cancel={t("取消")} ok={t("确定")}
+                <CustomValueDialog title={t("自定义切换时间")} label={t("自定义间隔（分钟，最少 30）")} cancel={t("取消")} ok={t("确定")}
                   onSave={() => { const v = Math.max(30, Number(sDynCustVal) || 30); setSDynCustVal(String(v)); setSDynInterval("0"); saveParamSettings({ dynamic_interval_minutes: v }); setShowSDynCustom(false); }}
                   onClose={() => setShowSDynCustom(false)}>
                   <input type="number" min={30} value={sDynCustVal} onChange={(e) => setSDynCustVal(e.target.value)} style={{ width: "100%", maxWidth: 120 }} />
@@ -3030,6 +3063,14 @@ export default function App() {
                   onClose={() => setShowSRefreshCustom(false)}>
                   <input type="number" min={1} value={sRefreshCustVal} onChange={(e) => setSRefreshCustVal(e.target.value)} style={{ width: "100%", maxWidth: 120 }} />
                 </CustomValueDialog>)}
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <label className="lbl" style={{ fontSize: 16 }}>{t("流量来源")}</label>
+              <div style={{ paddingLeft: "2em" }}><Seg value={sTrafficSource} options={[
+                { value: "cdt", label: t("CDT 接口"), title: t("CDT 接口读月累计流量（约滞后 5 小时）") },
+                { value: "nic", label: t("网卡实时"), title: t("云监控读网卡实时速率并累计月用量") },
+              ]} onChange={(v) => { setSTrafficSource(v); saveParamSettings({ traffic_source: v }); }} /></div>
+              <div className="muted" style={{ fontSize: 12, marginTop: 6, paddingLeft: "2em" }}>{t("两路流量每轮都读，切换后显示和判断立即跟着走。网卡实时需 AK 有云监控权限。")}</div>
             </div>
             </div>
           </div>
@@ -3153,7 +3194,7 @@ export default function App() {
                 <div className="row" style={{ marginTop: 12 }}>
                   <button className="btn ghost" title={t("复制配置摘要")} onClick={async () => {
                     const a = instEditAccount;
-                    const text = `${a.name}\n${t("实例 ID")}：${a.instance_id}\n${t("区域")}：${regionAbbr(a.region)}\nIP：${a.public_ip || "—"}`;
+                    const text = `${a.name}\n${t("实例 ID")}：${a.instance_id}\n${t("区域")}：${regionWithZone(a)}\nIP：${a.public_ip || "—"}`;
                     try { await navigator.clipboard.writeText(text); setMsg(t("配置摘要已复制")); }
                     catch { setMsg(text); }
                   }}>⧉ {t("复制配置摘要")}</button>
