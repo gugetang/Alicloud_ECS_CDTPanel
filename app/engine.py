@@ -137,6 +137,11 @@ class AccountView:
     # threshold=阈值动作停机、schedule=定时关机，''=无标记（阿里云侧停机
     # 等未记录原因的情况）。保活只排除 manual/threshold 两类。
     stop_reason: str = ""
+    # 按实例临时阀值动作覆盖（仅本月有效，流量重置即跨月后自动失效）：
+    # threshold_override_action=''=无覆盖；'none'=仅踢出ddns、不停机。
+    # threshold_override_month=覆盖所属月份（YYYY-MM）。
+    threshold_override_action: str = ""
+    threshold_override_month: str = ""
 
     @property
     def usage_rate(self) -> float | None:
@@ -546,6 +551,28 @@ def _eff_exclusion(a: AccountView, cfg: Config) -> str:
     return _norm_exclusion(a.exclusion_action or cfg.exclusion_action or "none")
 
 
+def _threshold_override_active(a: AccountView, now: dt.datetime | None) -> bool:
+    """按实例临时阀值动作覆盖是否生效：覆盖动作已设为仅踢出（none）且
+    覆盖月份等于当前月份（流量重置周期）。跨月（流量重置）后自动失效，
+    恢复系统动作。now 为 None 时视为无覆盖（不依赖当前时间）。"""
+    if (a.threshold_override_action or "").strip().lower() != "none":
+        return False
+    if now is None:
+        return False
+    month = (a.threshold_override_month or "").strip()
+    return bool(month) and month == now.strftime("%Y-%m")
+
+
+def _eff_exclusion_override(a: AccountView, cfg: Config,
+                            now: dt.datetime | None) -> str:
+    """生效的阈值动作：本月内有按实例临时覆盖时用覆盖值（仅踢出ddns、
+    不停机），否则用系统动作（分组级/全局 exclusion_action）。
+    覆盖只改这一台实例、不改系统设置，只到流量重置（跨月）为止。"""
+    if _threshold_override_active(a, now):
+        return "none"
+    return _eff_exclusion(a, cfg)
+
+
 def _eff_recovery(a: AccountView, cfg: Config) -> str:
     """生效的阈值恢复动作：分组级 recovery_action 为空时跟随全局
     threshold_recovery_action；非法值回退 start。"""
@@ -647,13 +674,15 @@ def assign_domains(domains: list[DomainView], accounts: list[AccountView],
 # ---------------------------------------------------------------------------
 
 def _maybe_stop_evicted(plan: Plan, current: AccountView, cfg: Config,
-                        stopped_ids: set[int], domain: DomainView) -> None:
+                        stopped_ids: set[int], domain: DomainView,
+                        now: dt.datetime | None = None) -> None:
     """阈值踢出的第二步（可选停机）：DNS 切换动作已先于本调用入队，
     这里只按排除操作决定是否追加停机。exclusion=none → 不追加、不停机，
-    实例保持 Running，用量回落后自动恢复入池。同一账户只停一次。"""
+    实例保持 Running，用量回落后自动恢复入池。同一账户只停一次。
+    本月内有按实例临时覆盖时用覆盖值（仅踢出ddns、不停机）。"""
     if current.id in stopped_ids:
         return
-    excl = _eff_exclusion(current, cfg)
+    excl = _eff_exclusion_override(current, cfg, now)
     if excl == "none":
         # 只踢出、不停机：不追加任何停机动作；“已踢出”通知由调用方统一发，
         # 这里只记已处理，避免同一账户多域名重复处理。
@@ -811,7 +840,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                      f"{_eff_protection(current, cfg):.0f}%，{d.name} 已切到备用地址"
                      + ("；排除操作=无，不停机，用量回落后自动恢复。"
                         if _eff_exclusion(current, cfg) == "none" else "")))
-                _maybe_stop_evicted(plan, current, cfg, stopped_ids, d)
+                _maybe_stop_evicted(plan, current, cfg, stopped_ids, d, now)
             continue
 
         target = by_id[target_id]
@@ -976,7 +1005,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                 ("group_change", "分组动态",
                  _group_change_body(group_name, current.name, target.name,
                                     "threshold_eviction", cfg.switch_mode)))
-            _maybe_stop_evicted(plan, current, cfg, stopped_ids, d)
+            _maybe_stop_evicted(plan, current, cfg, stopped_ids, d, now)
         elif reason in ("traffic_diff", "traffic_diff_gb", "night_optimize",
                         "fixed_time", "interval_switch", "dynamic_switch",
                         "daily_window"):
@@ -1101,7 +1130,8 @@ def _idle_stop_group(plan: Plan, accounts: list[AccountView], cfg: Config,
 
 
 def _threshold_apply_all(plan: Plan, accounts: list[AccountView], cfg: Config,
-                         previously_evicted_ids: set[int] | None) -> None:
+                         previously_evicted_ids: set[int] | None,
+                         now: dt.datetime | None = None) -> None:
     """阈值动作全局覆盖：超保护阈值的实例，不论是否在分组内、是否被选
     中参与 DDNS（ddns_enabled）、在线/排队/离队/停机，都按阈值动作处理。
     阈值检查不只活在按组调度的 _plan_single 里（那里只看组内成员、只停
@@ -1118,7 +1148,9 @@ def _threshold_apply_all(plan: Plan, accounts: list[AccountView], cfg: Config,
     流量未知（usage_rate 为 None）时不踢出、不停机。
     恢复滞后与 _plan_single 一致：已踢出的实例用量回落到恢复线
     （阈值 - RECOVERY_HYSTERESIS_PCT）以下才算恢复，介于恢复线与阈值
-    之间仍视为踢出。"""
+    之间仍视为踢出。
+    本月内有按实例临时覆盖时，该实例按覆盖值（仅踢出ddns、不停机），
+    与系统动作无关；跨月（流量重置）后覆盖失效，恢复系统动作。"""
     previously_evicted_ids = previously_evicted_ids or set()
     stopped = {a.account_id for a in plan.actions
                if a.kind == "stop" and a.account_id}
@@ -1136,9 +1168,9 @@ def _threshold_apply_all(plan: Plan, accounts: list[AccountView], cfg: Config,
             continue  # 已停机/正在开机：不追加停机动作
         if a.id in stopped:
             continue  # _plan_single 已停过（正在服务的阈值踢出）
-        excl = _eff_exclusion(a, cfg)
+        excl = _eff_exclusion_override(a, cfg, now)
         if excl not in ("stop", "stop_charging"):
-            continue  # none=只踢出、不停机
+            continue  # none=只踢出、不停机（含本月按实例临时覆盖）
         stopped.add(a.id)
         _usage = (f"（用量 {rate:.2f}% / {a.used_gb:.2f} G，阈值 {thr:.0f}%）"
                   if a.used_gb is not None else "")
@@ -1213,7 +1245,7 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
                              force_dynamic=force_dynamic)
         # 阈值动作全局覆盖（组外/未选中/非服务实例的超阈值处理），
         # 在闲时停机之前：超阈值实例记 threshold 标记，不记 idle。
-        _threshold_apply_all(_plan, accounts, cfg, previously_evicted_ids)
+        _threshold_apply_all(_plan, accounts, cfg, previously_evicted_ids, now)
         _idle_stop_standby(_plan, accounts, domains, cfg, None, now)
         return _plan
     by_gid: dict[int, GroupView] = {g.id: g for g in groups}
@@ -1269,7 +1301,7 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
     # 阈值动作全局覆盖：组外/未选中/非服务实例的超阈值处理（见
     # _threshold_apply_all），在闲时停机之前：超阈值实例记 threshold
     # 标记，不记 idle。
-    _threshold_apply_all(merged, accounts, cfg, previously_evicted_ids)
+    _threshold_apply_all(merged, accounts, cfg, previously_evicted_ids, now)
     # 闲时动作：停掉未在服务的池内成员（全局视角，跨分组保护正在服务的实例）
     _idle_stop_standby(merged, accounts, domains, cfg, groups, now)
     n_dom = len([d for d in domains if d.enabled])

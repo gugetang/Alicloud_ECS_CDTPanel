@@ -2253,6 +2253,20 @@ export default function App() {
       setActing((m) => { const n = { ...m }; delete n[a.id]; return n; });
     }
   };
+  // ---------- 更改阀值动作：按实例临时改成仅踢出ddns、不停机 ----------
+  // 只改这一台实例、只到本月底流量重置（跨月后自动恢复系统动作）。
+  // 用于手动拉起超阈值实例后，避免它在下一轮调度时再次被阀值动作停机。
+  const changeThresholdAction = async (a: Any) => {
+    setActing((m) => ({ ...m, [a.id]: "threshold-override" }));
+    try {
+      await post(`/api/accounts/${a.id}/threshold-action-override`, {});
+      setMsg(t("已改为仅踢出ddns：{name} 阀值动作已改为仅踢出ddns，至本月底流量重置后恢复系统动作", { name: a.name }));
+      await load();
+    } catch (e) { setMsg(String((e as Error).message)); }
+    finally {
+      setActing((m) => { const n = { ...m }; delete n[a.id]; return n; });
+    }
+  };
   // ---------- 更换 EIP：申请新 EIP → 解绑旧 EIP → 绑定新 EIP → 带宽与旧 EIP 一致
   // → DNS 切到新 IP → 释放旧 EIP。公网 IP 会变，域名解析跟着切换；中途失败
   // 后端会回滚（释放新 EIP、旧 EIP 尽量绑回），只对 ECS 实例有效。
@@ -2704,6 +2718,14 @@ export default function App() {
                         <span key={m} className="pill blue" style={{ marginLeft: 4 }}>{m}</span>
                       ))}{a.evicted ? <span className="pill gray" style={{ marginLeft: 6 }}>{t("已跳出")}</span> : null}{a.stop_reason_label ? <span className="pill gray" style={{ marginLeft: 6 }}>{a.stop_reason_label as string}</span> : null}</div>
                     </div>
+                    {a.threshold_override_active ? (
+                      <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(217,119,6,0.12)", border: "1px solid rgba(217,119,6,0.35)", fontSize: 13 }}>{t("阀值动作：仅踢出ddns（至本月底流量重置后恢复系统动作）")}</div>
+                    ) : (a.evicted && (a.instance_status === "Running" || a.instance_status === "Starting") && (a.exclusion_action_effective === "stop" || a.exclusion_action_effective === "stop_charging") ? (
+                      <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(217,119,6,0.12)", border: "1px solid rgba(217,119,6,0.35)", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>{t("已超保护阈值，下一轮调度将停机")}</span>
+                        <button className="btn" disabled={!!acting[a.id]} onClick={(e) => { e.stopPropagation(); changeThresholdAction(a); }}>{t("更改阀值动作")}</button>
+                      </div>
+                    ) : null)}
                     <div className="server-card-body">
                       <div className="stats">
                         <div className="stat stat-detail"><span>{t("实例")}</span><b><IdView a={a} copy={false} idChars={4} /></b></div>

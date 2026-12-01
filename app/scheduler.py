@@ -119,7 +119,9 @@ def _to_views(accounts: list[dict], settings: dict,
             daily_off_time=a.get("daily_off_time") or "20:00",
             recovery_action=(_g.get("recovery_action") if _g else None),
             ddns_enabled=bool(a.get("ddns_enabled", 1)),
-            stop_reason=a.get("stop_reason") or ""))
+            stop_reason=a.get("stop_reason") or "",
+            threshold_override_action=a.get("threshold_override_action") or "",
+            threshold_override_month=a.get("threshold_override_month") or ""))
     return views
 
 

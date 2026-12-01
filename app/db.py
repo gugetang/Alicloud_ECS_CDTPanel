@@ -142,7 +142,13 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
               api_refresh_minutes INTEGER,
               stop_reason TEXT NOT NULL DEFAULT '',
               stopped_at INTEGER NOT NULL DEFAULT 0,
-              created_at INTEGER NOT NULL
+              created_at INTEGER NOT NULL,
+              -- 按实例临时阀值动作覆盖：threshold_override_action=''=无覆盖、
+              -- 'none'=仅踢出ddns、不停机；threshold_override_month=覆盖
+              -- 所属月份（YYYY-MM），与流量重置（跨月）同周期——跨月后自动
+              -- 失效，恢复系统动作（分组级/全局 exclusion_action）。
+              threshold_override_action TEXT DEFAULT '',
+              threshold_override_month TEXT DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS domains(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,6 +233,9 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
             "ALTER TABLE accounts ADD COLUMN nic_in_used_gb REAL",
             "ALTER TABLE accounts ADD COLUMN nic_used_month TEXT DEFAULT ''",
             "ALTER TABLE accounts ADD COLUMN nic_sampled_at INTEGER DEFAULT 0",
+            # 按实例临时阀值动作覆盖（旧库追加新列，见建表注释）。
+            "ALTER TABLE accounts ADD COLUMN threshold_override_action TEXT DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN threshold_override_month TEXT DEFAULT ''",
             # 可用区 ZoneId：旧库追加新列（只用于前端显示区域+区字母）。
             "ALTER TABLE accounts ADD COLUMN zone_id TEXT DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
@@ -1050,7 +1059,8 @@ def update_account(aid: int, data: dict) -> dict | None:
                "billing_balance_currency", "instance_type", "instance_spec",
                "zone_id",
                "billing_updated_at",
-               "last_seen_at", "ddns_enabled"]
+               "last_seen_at", "ddns_enabled",
+               "threshold_override_action", "threshold_override_month"]
     sets = [(k, data[k]) for k in allowed if k in data]
     if not sets and "group_ids" not in data:
         return get_account(aid)

@@ -203,6 +203,18 @@ def _public_account(a: dict, serving_map: dict[int, str] | None = None,
     out["exclusion_action_effective"] = engine._norm_exclusion(
         (_g.get("exclusion_action") if _g else None)
         or settings.get("exclusion_action") or "none")
+    # 按实例临时阀值动作覆盖（本月内有效，流量重置即跨月后自动失效）：
+    # threshold_override_active=true 时该实例的阈值动作是仅踢出ddns、
+    # 不停机，与系统 exclusion_action_effective 无关。
+    _ov_month = (a.get("threshold_override_month") or "").strip()
+    _ov_action = (a.get("threshold_override_action") or "").strip().lower()
+    try:
+        _cur_month = scheduler._month_key(scheduler._now())
+    except Exception:
+        _cur_month = ""
+    out["threshold_override_active"] = bool(
+        _ov_action == "none" and _ov_month and _ov_month == _cur_month)
+    out["threshold_override_month"] = _ov_month
     out["idle_action_effective"] = engine._norm_idle_action(
         (_g.get("idle_action") if _g else None)
         or settings.get("idle_action") or "none")
@@ -1105,6 +1117,24 @@ def start_account(aid: int, _: bool = Depends(_admin_required)):
     # 对比就会把它再次停掉，手动开机等于没开），等下一轮调度再判断。
     if db.get_account_group_ids(aid) and not (was_idle or was_threshold):
         scheduler.request_immediate_compare()
+    return _public_row(db.get_account(aid))
+
+
+@router.post("/accounts/{aid}/threshold-action-override")
+def set_threshold_action_override(aid: int, _: bool = Depends(_admin_required)):
+    """按实例临时改阀值动作：本月内仅踢出ddns、不停机；流量重置（跨月）
+    后自动恢复系统动作（分组级/全局 exclusion_action）。
+    只改这一台实例、不改系统设置。用于手动拉起超阈值实例后，避免它在
+    下一轮调度时再次被阀值动作停机。"""
+    a = db.get_account(aid)
+    if not a:
+        raise HTTPException(404, "账户不存在")
+    month = scheduler._month_key(scheduler._now())
+    db.update_account(aid, {"threshold_override_action": "none",
+                            "threshold_override_month": month})
+    db.add_event("info", "更改阀值动作",
+                 f"{a['name']} 阀值动作已改为仅踢出ddns（至本月底流量重置后"
+                 f"恢复系统动作）", account_id=aid)
     return _public_row(db.get_account(aid))
 
 
