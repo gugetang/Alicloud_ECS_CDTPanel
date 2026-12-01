@@ -6,7 +6,15 @@
 2. 保活：默认拉起全部符合条件的已停机实例（不只限于当前服务/切换目标），
    但 stop_reason 为 manual（面板手动停机）或 threshold（阈值动作停机）的
    在排除期内不拉起；排除只到下一次 API 流量刷新为止，刷新显示用量回到
-   恢复线（保护阈值-2%）以下即解除、重新拉起。
+   恢复线（保护阈值-2%）以下即解除、重新拉起。idle（闲时动作停机）同样
+   不由保活拉起，但排除是持久的（不随流量刷新解除）；idle 只拦保活拉起，
+   不拦切换目标选取（闲时停机的实例仍是被选中的成员，仍可被选为切换目标）。
+2b. 闲时动作（idle_action，分组级，空=跟随全局 idle_action；none=不处理、
+   stop=停机、stop_charging=节省停机）：选停机/节省停机时，未在服务的池内
+   成员闲时停掉（只改运行状态 + idle 标记，不动 ddns_enabled / 分组关系），
+   切换完成后旧实例也按闲时动作停掉；预启动在切换前把下一个实例拉起来
+   （time/dynamic 提前 30 秒，load_balance 差值进入阈值附近 1 GB / 1%
+   时拉起），DNS 切换本身的条件不变。
 3. 阈值踢出（两步，先踢后停，可选停）：
    使用率 >= 流量保护阈值（默认 95%）→ 该账户先退出分配池（本轮不再被选中），
    其域名先切到下一个最低账户（DNS 切换在前），然后才按排除操作决定是否停机：
@@ -84,6 +92,9 @@ class GroupView:
     # stop_charging，recovery_action=start/keep_stopped
     exclusion_action: str | None = None
     recovery_action: str | None = None
+    # 闲时动作（分组级）：None/""=继承全局 idle_action；none=不处理、
+    # stop=停机、stop_charging=节省停机
+    idle_action: str | None = None
     paused: bool = False  # 停止：域名不再解析（指向 0.0.0.0），不分配实例
 
     def __post_init__(self):
@@ -126,6 +137,11 @@ class AccountView:
     # threshold=阈值动作停机、schedule=定时关机，''=无标记（阿里云侧停机
     # 等未记录原因的情况）。保活只排除 manual/threshold 两类。
     stop_reason: str = ""
+    # 按实例临时阀值动作覆盖（仅本月有效，流量重置即跨月后自动失效）：
+    # threshold_override_action=''=无覆盖；'none'=仅踢出ddns、不停机。
+    # threshold_override_month=覆盖所属月份（YYYY-MM）。
+    threshold_override_action: str = ""
+    threshold_override_month: str = ""
 
     @property
     def usage_rate(self) -> float | None:
@@ -159,6 +175,9 @@ class Config:
     switch_diff_mode: str = "percent"     # percent | gb
     switch_diff_gb: float = 10.0
     exclusion_action: str = "none"        # none | stop | stop_charging
+    # 闲时动作（全局默认）：none=不处理（默认，现有行为）、stop=停机、
+    # stop_charging=节省停机。分组级 idle_action 非空时覆盖这里。
+    idle_action: str = "none"
     check_interval_minutes: int = 60
     night_optimize_enabled: bool = True
     night_window_start: str = "00:00"
@@ -194,6 +213,7 @@ class Config:
             switch_diff_mode=(s.get("switch_diff_mode") or "percent").strip() or "percent",
             switch_diff_gb=f("switch_diff_gb", 10),
             exclusion_action=_norm_exclusion(s.get("exclusion_action") or "none"),
+            idle_action=_norm_idle_action(s.get("idle_action") or "none"),
             # API 刷新时间（已与旧 check_interval_minutes 合并为同一项）：
             # 读新字段，旧库无新字段时回退旧字段。
             check_interval_minutes=int(f("api_refresh_minutes",
@@ -334,6 +354,8 @@ def _group_config(group: GroupView | None, cfg: Config) -> Config:
         g.time_switch_mode = "interval"
     if group.dynamic_interval_minutes is not None:
         g.dynamic_interval_minutes = group.dynamic_interval_minutes
+    if group.idle_action is not None:
+        g.idle_action = _norm_idle_action(group.idle_action)
     return g
 
 
@@ -422,6 +444,79 @@ def interval_due(now: dt.datetime, anchor: dt.datetime | None, cfg: Config) -> b
     return (now - anchor) >= dt.timedelta(minutes=minutes)
 
 
+def next_switch_time(now: dt.datetime, cfg: Config,
+                     anchor: dt.datetime | None,
+                     night_done_dates: set[str] | None = None,
+                     fixed_done_dates: set[str] | None = None) -> dt.datetime | None:
+    """下一次计划切换时刻（仅 time/dynamic 模式），供闲时预启动定时器用。
+    返回 > now 的下一个切换时刻；算不出来、没有计划切换、或切换已到点
+    （本轮直接处理，不用预启动）时返回 None。
+    - dynamic：锚点 + 动态间隔；无锚点时按开始时间推下一个切换时刻，
+      无开始时间则 None（等首轮建锚点后再算）。
+    - time/interval：同 dynamic，用时间间隔。
+    - time/fixed_time：今天固定时刻（已过/已执行则明天）。
+    - time/night_only：今晚窗口开始（已过/已执行则明晚）。
+    - time/auto（""）：夜间窗口开始与固定时刻中较早的一个。
+    - time/off：None。load_balance 没有计划切换时刻（差值触发不可预测），
+      返回 None，预启动走差值余量（见 _plan_single 里的 idle_prestart）。"""
+    night_done_dates = night_done_dates or set()
+    fixed_done_dates = fixed_done_dates or set()
+    mode = (cfg.switch_mode or "").strip().lower()
+    today = now.strftime("%Y-%m-%d")
+
+    def _aware(d: dt.datetime) -> dt.datetime:
+        if d.tzinfo is None:
+            return d.replace(tzinfo=now.tzinfo)
+        return d
+
+    def _next_interval(minutes: int) -> dt.datetime | None:
+        if anchor is not None:
+            nxt = _aware(anchor) + dt.timedelta(minutes=minutes)
+            if nxt <= now:
+                return None  # 已到点：本轮切换直接处理，不用预启动
+            return nxt
+        start = _parse_hhmmss(cfg.interval_start_time)
+        if start is None:
+            return None
+        base = _latest_scheduled_moment(now, start, minutes)
+        return base + dt.timedelta(minutes=minutes)
+
+    def _next_fixed() -> dt.datetime | None:
+        if not (cfg.fixed_switch_time or "").strip():
+            return None
+        fh, fm = _parse_hhmm(cfg.fixed_switch_time)
+        cand = now.replace(hour=fh, minute=fm, second=0, microsecond=0)
+        if cand <= now or today in fixed_done_dates:
+            cand += dt.timedelta(days=1)
+        return cand
+
+    def _next_night() -> dt.datetime | None:
+        if not cfg.night_optimize_enabled:
+            return None
+        sh, sm = _parse_hhmm(cfg.night_window_start)
+        cand = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+        if cand <= now or today in night_done_dates:
+            cand += dt.timedelta(days=1)
+        return cand
+
+    if mode == "dynamic":
+        return _next_interval(effective_dynamic_interval_minutes(cfg))
+    if mode not in ("time", "both"):
+        return None
+    tmode = (cfg.time_switch_mode or "").strip().lower() or "auto"
+    if tmode == "interval":
+        return _next_interval(effective_interval_minutes(cfg))
+    if tmode == "fixed_time":
+        return _next_fixed()
+    if tmode == "night_only":
+        return _next_night()
+    if tmode == "off":
+        return None
+    # auto：夜间窗口开始与固定时刻中较早的一个
+    cands = [c for c in (_next_night(), _next_fixed()) if c is not None]
+    return min(cands) if cands else None
+
+
 def _norm_exclusion(value: str | None) -> str:
     """阈值动作归一化：evict_ddns 是 none（踢出DDNS）的别名，只存一档的值。"""
     v = (value or "none").strip().lower()
@@ -430,8 +525,52 @@ def _norm_exclusion(value: str | None) -> str:
     return v if v in ("none", "stop", "stop_charging") else "none"
 
 
+def _norm_idle_action(value: str | None) -> str:
+    """闲时动作归一化：none=不处理、stop=停机、stop_charging=节省停机；
+    空/非法回退 none（不处理，现有行为）。"""
+    v = (value or "none").strip().lower()
+    return v if v in ("none", "stop", "stop_charging") else "none"
+
+
+def _eff_idle_action(cfg: Config) -> str:
+    """生效的闲时动作（分组级已由 _group_config 折进 cfg，见下）。"""
+    return _norm_idle_action(cfg.idle_action or "none")
+
+
+# 闲时预启动提前量：time/dynamic 模式按时间提前（秒），在计划切换时刻
+# 前这么久把下一个实例拉起来；load_balance 模式按差值提前（见下），
+# 差值进入阈值附近即拉起。两个提前量都是固定值（用户确认）。
+IDLE_PRESTART_LEAD_SECONDS = 30
+# 负载均衡预启动差值余量：GB 模式差值距阈值 ≤ 1 GB、百分比模式差值
+# 距阈值 ≤ 1% 时提前开机；DNS 切换本身仍只在达到完整阈值时发生。
+PRESTART_GB_LEAD = 1.0
+PRESTART_PCT_LEAD = 1.0
+
+
 def _eff_exclusion(a: AccountView, cfg: Config) -> str:
     return _norm_exclusion(a.exclusion_action or cfg.exclusion_action or "none")
+
+
+def _threshold_override_active(a: AccountView, now: dt.datetime | None) -> bool:
+    """按实例临时阀值动作覆盖是否生效：覆盖动作已设为仅踢出（none）且
+    覆盖月份等于当前月份（流量重置周期）。跨月（流量重置）后自动失效，
+    恢复系统动作。now 为 None 时视为无覆盖（不依赖当前时间）。"""
+    if (a.threshold_override_action or "").strip().lower() != "none":
+        return False
+    if now is None:
+        return False
+    month = (a.threshold_override_month or "").strip()
+    return bool(month) and month == now.strftime("%Y-%m")
+
+
+def _eff_exclusion_override(a: AccountView, cfg: Config,
+                            now: dt.datetime | None) -> str:
+    """生效的阈值动作：本月内有按实例临时覆盖时用覆盖值（仅踢出ddns、
+    不停机），否则用系统动作（分组级/全局 exclusion_action）。
+    覆盖只改这一台实例、不改系统设置，只到流量重置（跨月）为止。"""
+    if _threshold_override_active(a, now):
+        return "none"
+    return _eff_exclusion(a, cfg)
 
 
 def _eff_recovery(a: AccountView, cfg: Config) -> str:
@@ -443,9 +582,13 @@ def _eff_recovery(a: AccountView, cfg: Config) -> str:
 
 
 def _keepalive_blocked(a: AccountView) -> str | None:
-    """保活是否不得拉起该实例：stop_reason 为 manual（面板手动停机）或
-    threshold（阈值动作停机）时返回原因，否则返回 None。schedule（定时
-    关机）不由这里排除——窗口外本就不会拉起，窗口内则由定时开机负责。"""
+    """保活是否不得拉起该实例（切换目标 / 当前服务实例用）：stop_reason
+    为 manual（面板手动停机）或 threshold（阈值动作停机）时返回原因，
+    否则返回 None。schedule（定时关机）不由这里排除——窗口外本就不会拉起，
+    窗口内则由定时开机负责。
+    注意 idle（闲时停机）不在这里排除：闲时标记只拦文末保活全量拉起循环，
+    不拦切换目标选取——闲时停机的实例仍是被选中的成员，切换时照常拉起
+    并切 DNS；文末循环里 idle 由调用方单独判断（见 _plan_single 末尾）。"""
     reason = (a.stop_reason or "").strip().lower()
     if reason in ("manual", "threshold"):
         return reason
@@ -485,7 +628,10 @@ def is_in_daily_window(a: AccountView, now: dt.datetime) -> bool:
 
 def is_allocatable(a: AccountView, cfg: Config, now: dt.datetime | None = None) -> bool:
     """可分配：已选中参与 DDNS、流量已知、未超保护阈值、状态已知
-    （Running/Stopped 均可，Stopped 由保活拉起）、在每日开机窗口内
+    （Running/Stopped/Starting/Pending 均可，Stopped 由保活拉起，
+    Starting/Pending 是正在开机的实例——闲时预启动把它提前拉起来，
+    切换轮次里它仍是切换目标，DNS 切到其缓存 IP（固定 EIP），
+    实例随后跑起来即提供服务）、在每日开机窗口内
     （now 给出时才判断窗口；不给 now 时跳过窗口判断）。"""
     if not a.ddns_enabled:
         return False
@@ -494,7 +640,7 @@ def is_allocatable(a: AccountView, cfg: Config, now: dt.datetime | None = None) 
         return False
     if rate >= _eff_protection(a, cfg):
         return False
-    if a.status not in ("Running", "Stopped"):
+    if a.status not in ("Running", "Stopped", "Starting", "Pending"):
         return False
     if now is not None and not is_in_daily_window(a, now):
         return False
@@ -528,13 +674,15 @@ def assign_domains(domains: list[DomainView], accounts: list[AccountView],
 # ---------------------------------------------------------------------------
 
 def _maybe_stop_evicted(plan: Plan, current: AccountView, cfg: Config,
-                        stopped_ids: set[int], domain: DomainView) -> None:
+                        stopped_ids: set[int], domain: DomainView,
+                        now: dt.datetime | None = None) -> None:
     """阈值踢出的第二步（可选停机）：DNS 切换动作已先于本调用入队，
     这里只按排除操作决定是否追加停机。exclusion=none → 不追加、不停机，
-    实例保持 Running，用量回落后自动恢复入池。同一账户只停一次。"""
+    实例保持 Running，用量回落后自动恢复入池。同一账户只停一次。
+    本月内有按实例临时覆盖时用覆盖值（仅踢出ddns、不停机）。"""
     if current.id in stopped_ids:
         return
-    excl = _eff_exclusion(current, cfg)
+    excl = _eff_exclusion_override(current, cfg, now)
     if excl == "none":
         # 只踢出、不停机：不追加任何停机动作；“已踢出”通知由调用方统一发，
         # 这里只记已处理，避免同一账户多域名重复处理。
@@ -692,7 +840,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                      f"{_eff_protection(current, cfg):.0f}%，{d.name} 已切到备用地址"
                      + ("；排除操作=无，不停机，用量回落后自动恢复。"
                         if _eff_exclusion(current, cfg) == "none" else "")))
-                _maybe_stop_evicted(plan, current, cfg, stopped_ids, d)
+                _maybe_stop_evicted(plan, current, cfg, stopped_ids, d, now)
             continue
 
         target = by_id[target_id]
@@ -765,15 +913,48 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                 gap_gb = (current.used_gb or 0.0) - (target.used_gb or 0.0)
                 if gap_gb >= _eff_diff_gb(current, cfg):
                     reason = "traffic_diff_gb"
+                elif (target.status == "Stopped"
+                      and (target.stop_reason or "").strip().lower() in ("idle", "")
+                      and gap_gb >= _eff_diff_gb(current, cfg) - PRESTART_GB_LEAD):
+                    # 负载均衡预启动（GB 模式）：差值距阈值 ≤ 1 GB 时先把候选
+                    # 实例拉起来，阈值到了直接切；切换条件本身不变。
+                    # 只拉 idle/无标记的停机实例，手动停机与阈值停机不拉。
+                    if target.id not in started_ids:
+                        started_ids.add(target.id)
+                        plan.actions.append(Action(
+                            "start", domain_id=d.id, account_id=target.id,
+                            reason="idle_prestart",
+                            detail=f"{target.name} 流量差值进入预启动区"
+                                   f"（差 {gap_gb:.1f} GB，阈值 "
+                                   f"{_eff_diff_gb(current, cfg):.0f} GB），提前开机"))
             else:
                 diff = current.usage_rate - target.usage_rate
                 if diff >= _eff_diff(current, cfg):
                     reason = "traffic_diff"
+                elif (target.status == "Stopped"
+                      and (target.stop_reason or "").strip().lower() in ("idle", "")
+                      and diff >= _eff_diff(current, cfg) - PRESTART_PCT_LEAD):
+                    # 负载均衡预启动（百分比模式）：差值距阈值 ≤ 1% 时先把
+                    # 候选实例拉起来，阈值到了直接切；切换条件本身不变。
+                    if target.id not in started_ids:
+                        started_ids.add(target.id)
+                        plan.actions.append(Action(
+                            "start", domain_id=d.id, account_id=target.id,
+                            reason="idle_prestart",
+                            detail=f"{target.name} 流量差值进入预启动区"
+                                   f"（差 {diff:.2f}%，阈值 "
+                                   f"{_eff_diff(current, cfg):.0f}%），提前开机"))
 
         if not reason:
             continue  # 差值不够，维持现状
 
-        # 目标停机 → 先保活拉起；Running → 切 DNS；中间态 → 等，不切
+        # 目标停机 → 先保活拉起；Running → 切 DNS；中间态有缓存 IP 也切
+        # （闲时预启动的实例正在开机，IP 是固定 EIP 不会变，与 Stopped
+        # 目标同款处理）；中间态无 IP 时等下一轮。
+        # _keepalive_blocked 只拦 manual/threshold：idle（闲时停机）不拦
+        # 切换目标选取——闲时标记只拦保活拉起，实例仍是被选中的成员，
+        # 切换时照常拉起并切 DNS（见下文 idle 标记说明）。
+        dns_queued = False
         if target.status == "Stopped":
             blocked = _keepalive_blocked(target)
             if blocked:
@@ -790,6 +971,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                 plan.actions.append(Action("dns", domain_id=d.id, account_id=target.id,
                                            target_ip=target.public_ip, reason=reason,
                                            detail=f"{d.name} 待 {target.name} Running 后切过去"))
+                dns_queued = True
             # 没拿到 IP 时只拉起不切 DNS（空 IP 会报 invalid_ip）；
             # 下轮 Running 拿到新 IP 后，“已是目标 + IP 已变”分支会重新同步。
         elif target.status == "Running":
@@ -798,8 +980,16 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
             plan.actions.append(Action("dns", domain_id=d.id, account_id=target.id,
                                        target_ip=target.public_ip, reason=reason,
                                        detail=f"{d.name} → {target.name}（{reason}）"))
+            dns_queued = True
+        elif target.public_ip:
+            # Starting 等中间态：已有缓存 IP（固定 EIP）时直接切 DNS，
+            # 实例随后跑起来即提供服务；无 IP 时等下一轮。
+            plan.actions.append(Action("dns", domain_id=d.id, account_id=target.id,
+                                       target_ip=target.public_ip, reason=reason,
+                                       detail=f"{d.name} → {target.name}（{reason}，实例启动中）"))
+            dns_queued = True
         else:
-            continue  # Starting 等中间态：等下一轮
+            continue  # 中间态且无 IP：等下一轮
 
         if reason == "threshold_eviction" and current is not None:
             # 第一步已完成：DNS 切换动作先入队；第二步停机可选，见 _maybe_stop_evicted
@@ -815,7 +1005,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                 ("group_change", "分组动态",
                  _group_change_body(group_name, current.name, target.name,
                                     "threshold_eviction", cfg.switch_mode)))
-            _maybe_stop_evicted(plan, current, cfg, stopped_ids, d)
+            _maybe_stop_evicted(plan, current, cfg, stopped_ids, d, now)
         elif reason in ("traffic_diff", "traffic_diff_gb", "night_optimize",
                         "fixed_time", "interval_switch", "dynamic_switch",
                         "daily_window"):
@@ -844,6 +1034,23 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                  _group_change_body(group_name, current.name, target.name,
                                     reason, cfg.switch_mode)))
 
+        # 闲时动作：DNS 已切到新实例后，停掉旧实例（新行为；普通切换原来
+        # 不停旧实例）。只在本次真的切了 DNS 时才停（dns_queued），且只停
+        # 池内正在服务的旧实例；阈值踢出走 _maybe_stop_evicted（排除操作），
+        # 这里不重复处理。停机方式按闲时动作（stop=普通停机，
+        # stop_charging=节省停机），并记 idle 标记（调度器落库），保活不拉起。
+        if (dns_queued and reason != "threshold_eviction"
+                and current is not None and current.id != target.id
+                and current.id in pool_ids and current.status == "Running"):
+            _idle = _eff_idle_action(cfg)
+            if _idle in ("stop", "stop_charging") and current.id not in stopped_ids:
+                stopped_ids.add(current.id)
+                plan.actions.append(Action(
+                    "stop", domain_id=d.id, account_id=current.id, reason="idle",
+                    stop_charging=(_idle == "stop_charging"),
+                    detail=f"{current.name} 已被 {target.name} 接替，闲时动作："
+                           f"{'节省停机' if _idle == 'stop_charging' else '停机'}"))
+
     # --- 保活默认拉起全部（不在当前服务/切换目标里的备用停机实例也拉） ---
     # 每轮对所有符合条件的已停机实例都下发启动，不只限于当前服务/切换目标。
     # 符合条件 = 参与 DDNS、未超保护阈值、未被踢出、在每日开机窗口内、所属
@@ -852,6 +1059,11 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
     # 的在排除期内不由保活拉起，只记跳过（调度器据此记日志事件）；无标记的停机
     # （如阿里云控制台/阿里云侧停机）默认拉起。已在上面拉起过的（started_ids）
     # 不重复拉。
+    # 闲时停机（stop_reason=idle）同样不由保活拉起（持久排除，不随流量刷新
+    # 解除），只记跳过；但 idle 标记只拦这里的保活拉起——它不拦切换目标选取
+    # （_keepalive_blocked 只认 manual/threshold，is_allocatable 不看
+    # stop_reason，闲时停机的实例仍是被选中的成员，仍可被选为切换目标，
+    # 预启动/切换时照常拉起）。
     for a in sorted_accounts(accounts):
         if a.id in started_ids or a.id in evicted_ids:
             continue
@@ -862,6 +1074,8 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
         if _eff_recovery(a, cfg) == "keep_stopped":
             continue
         blocked = _keepalive_blocked(a)
+        if not blocked and (a.stop_reason or "").strip().lower() == "idle":
+            blocked = "idle"
         if blocked:
             _record_keepalive_skip(plan, a, blocked)
             continue
@@ -889,6 +1103,115 @@ def _lookup(mapping, gid, default):
     return mapping if mapping is not None else default
 
 
+def _idle_stop_group(plan: Plan, accounts: list[AccountView], cfg: Config,
+                     serving_ids: set[int], started: set[int],
+                     stopped: set[int], now: dt.datetime) -> None:
+    """一个分组的闲时停机：停掉未在服务的池内成员（Running、已选中参与、
+    可分配、不是当前服务者也不是本轮切换目标）。只改运行状态 + idle 标记，
+    不动 ddns_enabled / 分组成员关系——停机后仍是被选中的成员，仍可被选为
+    切换目标（is_allocatable 不看 stop_reason）。本轮已拉起/已停的实例
+    不重复处理；同一实例在多个分组时只停一次（共用 stopped 集合）。"""
+    idle = _eff_idle_action(cfg)
+    if idle not in ("stop", "stop_charging"):
+        return
+    for a in sorted_accounts(accounts):
+        if a.id in serving_ids or a.id in started or a.id in stopped:
+            continue
+        if a.status != "Running":
+            continue
+        if not is_allocatable(a, cfg, now):
+            continue
+        stopped.add(a.id)
+        plan.actions.append(Action(
+            "stop", account_id=a.id, reason="idle",
+            stop_charging=(idle == "stop_charging"),
+            detail=f"{a.name} 未在服务，闲时动作："
+                   f"{'节省停机' if idle == 'stop_charging' else '停机'}"))
+
+
+def _threshold_apply_all(plan: Plan, accounts: list[AccountView], cfg: Config,
+                         previously_evicted_ids: set[int] | None,
+                         now: dt.datetime | None = None) -> None:
+    """阈值动作全局覆盖：超保护阈值的实例，不论是否在分组内、是否被选
+    中参与 DDNS（ddns_enabled）、在线/排队/离队/停机，都按阈值动作处理。
+    阈值检查不只活在按组调度的 _plan_single 里（那里只看组内成员、只停
+    正在服务的实例）：这里对全量实例再扫一遍，补上组外/未选中/非服务
+    实例的覆盖。阈值是实例级保护，不受分组与选中状态限制。
+    - 超阈值 → 记入 plan.evicted_account_ids（踢出候选池）；
+    - Running 且排除操作为 stop/stop_charging → 追加 stop 动作
+      （reason=exclusion，调度后记 stop_reason=threshold；与
+      _maybe_stop_evicted 同款，执行与推送走 execute_plan 的 stop 流程）；
+    - 排除操作为 none → 只踢出、不停机；
+    - 已停机 → 已停，不追加动作，只踢出；
+    - Starting/Pending（正在开机）→ 不中途停，等跑起来后再判断。
+    已在 _plan_single 里停过的（正在服务的实例的阈值踢出）不再重复停。
+    流量未知（usage_rate 为 None）时不踢出、不停机。
+    恢复滞后与 _plan_single 一致：已踢出的实例用量回落到恢复线
+    （阈值 - RECOVERY_HYSTERESIS_PCT）以下才算恢复，介于恢复线与阈值
+    之间仍视为踢出。
+    本月内有按实例临时覆盖时，该实例按覆盖值（仅踢出ddns、不停机），
+    与系统动作无关；跨月（流量重置）后覆盖失效，恢复系统动作。"""
+    previously_evicted_ids = previously_evicted_ids or set()
+    stopped = {a.account_id for a in plan.actions
+               if a.kind == "stop" and a.account_id}
+    for a in sorted_accounts(accounts):
+        rate = a.usage_rate
+        if rate is None:
+            continue
+        thr = _eff_protection(a, cfg)
+        if not (rate >= thr or (a.id in previously_evicted_ids
+                                and rate >= thr - RECOVERY_HYSTERESIS_PCT)):
+            continue
+        if a.id not in plan.evicted_account_ids:
+            plan.evicted_account_ids.append(a.id)
+        if a.status != "Running":
+            continue  # 已停机/正在开机：不追加停机动作
+        if a.id in stopped:
+            continue  # _plan_single 已停过（正在服务的阈值踢出）
+        excl = _eff_exclusion_override(a, cfg, now)
+        if excl not in ("stop", "stop_charging"):
+            continue  # none=只踢出、不停机（含本月按实例临时覆盖）
+        stopped.add(a.id)
+        _usage = (f"（用量 {rate:.2f}% / {a.used_gb:.2f} G，阈值 {thr:.0f}%）"
+                  if a.used_gb is not None else "")
+        plan.actions.append(Action(
+            "stop", domain_id=None, account_id=a.id, reason="exclusion",
+            stop_charging=(excl == "stop_charging"),
+            detail=f"{a.name} 排除操作："
+                   f"{'节省停机' if excl == 'stop_charging' else '停机'}{_usage}"))
+
+
+def _idle_stop_standby(plan: Plan, accounts: list[AccountView],
+                       domains: list[DomainView], cfg: Config,
+                       groups: list[GroupView] | None,
+                       now: dt.datetime) -> None:
+    """闲时动作：停掉未在服务的池内成员（plan_reconcile 末尾，全局视角）。
+    正在服务的集合 = 各域名当前指向的实例 + 本轮各切换目标（全局的，跨分组）：
+    某实例正在为任一分组的域名服务时，别的分组也不停它。分组路径按组独立
+    判断（各组用自己的 idle_action，暂停的分组不处理）；legacy 路径
+    （groups=None）用全局配置。"""
+    serving_ids: set[int] = set()
+    for d in domains:
+        if d.enabled and d.current_account_id:
+            serving_ids.add(d.current_account_id)
+    for tid in plan.assignments.values():
+        if tid is not None:
+            serving_ids.add(tid)
+    started = {a.account_id for a in plan.actions
+               if a.kind == "start" and a.account_id}
+    stopped = {a.account_id for a in plan.actions
+               if a.kind == "stop" and a.account_id}
+    if groups is None:
+        _idle_stop_group(plan, accounts, cfg, serving_ids, started, stopped, now)
+        return
+    for g in groups:
+        if g.paused:
+            continue
+        gcfg = _group_config(g, cfg)
+        gaccs = [a for a in accounts if _account_in_group(a, g.id)]
+        _idle_stop_group(plan, gaccs, gcfg, serving_ids, started, stopped, now)
+
+
 def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
                    cfg: Config, now: dt.datetime,
                    night_done_dates: set[str] | None = None,
@@ -914,12 +1237,17 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
     force_dynamic：成员变更触发的立即对比——动态模式本轮视同间隔到点。
     阈值踢出/保活/首次分配/备用地址在各组、各模式下都生效。"""
     if groups is None:
-        return _plan_single(accounts, domains, cfg, now,
-                            night_done_dates, fixed_done_dates,
-                            last_time_switch_at, grouped=False,
-                            previously_evicted_ids=previously_evicted_ids,
-                            group_name="默认分组",
-                            force_dynamic=force_dynamic)
+        _plan = _plan_single(accounts, domains, cfg, now,
+                             night_done_dates, fixed_done_dates,
+                             last_time_switch_at, grouped=False,
+                             previously_evicted_ids=previously_evicted_ids,
+                             group_name="默认分组",
+                             force_dynamic=force_dynamic)
+        # 阈值动作全局覆盖（组外/未选中/非服务实例的超阈值处理），
+        # 在闲时停机之前：超阈值实例记 threshold 标记，不记 idle。
+        _threshold_apply_all(_plan, accounts, cfg, previously_evicted_ids, now)
+        _idle_stop_standby(_plan, accounts, domains, cfg, None, now)
+        return _plan
     by_gid: dict[int, GroupView] = {g.id: g for g in groups}
     if 1 not in by_gid:
         by_gid[1] = GroupView(id=1, name="默认分组", switch_mode="load_balance")
@@ -970,6 +1298,12 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
         if sub.interval_anchor_at is not None:
             merged.interval_anchor_by_group[gid] = sub.interval_anchor_at
             merged.interval_anchor_at = sub.interval_anchor_at
+    # 阈值动作全局覆盖：组外/未选中/非服务实例的超阈值处理（见
+    # _threshold_apply_all），在闲时停机之前：超阈值实例记 threshold
+    # 标记，不记 idle。
+    _threshold_apply_all(merged, accounts, cfg, previously_evicted_ids, now)
+    # 闲时动作：停掉未在服务的池内成员（全局视角，跨分组保护正在服务的实例）
+    _idle_stop_standby(merged, accounts, domains, cfg, groups, now)
     n_dom = len([d for d in domains if d.enabled])
     # 汇总里的分组数只算真实分组：上面为缺 id=1 补的“默认分组”是调度用的
     # 占位（无成员、无域名，循环里直接跳过），不计入——否则只剩 id=2 的
@@ -1011,6 +1345,8 @@ ACTION_REASON_LABELS = {
     "keepalive_before_switch": "切换前保活拉起",
     "keepalive_rejoin": "流量更新后重新加入",
     "exclusion": "阈值踢出",
+    "idle": "闲时动作",
+    "idle_prestart": "闲时预启动",
 }
 
 
