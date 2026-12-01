@@ -83,7 +83,12 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
               paused INTEGER NOT NULL DEFAULT 0,
               priority INTEGER NOT NULL DEFAULT 0,
               created_at INTEGER NOT NULL,
-              dynamic_interval_minutes INTEGER
+              dynamic_interval_minutes INTEGER,
+              -- 闲时动作（分组级，空=跟随全局 idle_action）：none=不处理、
+              -- stop=停机（普通停机）、stop_charging=节省停机。选停机/
+              -- 节省停机时，未在服务的成员闲时停掉，停机期间保活不拉起，
+              -- 到切换时间由预启动提前拉起（见 engine.IDLE_PRESTART_*）。
+              idle_action TEXT
             );
             CREATE TABLE IF NOT EXISTS account_groups(
               account_id INTEGER NOT NULL,
@@ -134,7 +139,13 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
               api_refresh_minutes INTEGER,
               stop_reason TEXT NOT NULL DEFAULT '',
               stopped_at INTEGER NOT NULL DEFAULT 0,
-              created_at INTEGER NOT NULL
+              created_at INTEGER NOT NULL,
+              -- 按实例临时阀值动作覆盖：threshold_override_action=''=无覆盖、
+              -- 'none'=仅踢出ddns、不停机；threshold_override_month=覆盖
+              -- 所属月份（YYYY-MM），与流量重置（跨月）同周期——跨月后自动
+              -- 失效，恢复系统动作（分组级/全局 exclusion_action）。
+              threshold_override_action TEXT DEFAULT '',
+              threshold_override_month TEXT DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS domains(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +230,9 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
             "ALTER TABLE accounts ADD COLUMN nic_in_used_gb REAL",
             "ALTER TABLE accounts ADD COLUMN nic_used_month TEXT DEFAULT ''",
             "ALTER TABLE accounts ADD COLUMN nic_sampled_at INTEGER DEFAULT 0",
+            # 按实例临时阀值动作覆盖（旧库追加新列，见建表注释）。
+            "ALTER TABLE accounts ADD COLUMN threshold_override_action TEXT DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN threshold_override_month TEXT DEFAULT ''",
             # 可用区 ZoneId：旧库追加新列（只用于前端显示区域+区字母）。
             "ALTER TABLE accounts ADD COLUMN zone_id TEXT DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
@@ -227,6 +241,7 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
             "ALTER TABLE groups ADD COLUMN exclusion_action TEXT",
             "ALTER TABLE groups ADD COLUMN recovery_action TEXT",
             "ALTER TABLE groups ADD COLUMN dynamic_interval_minutes INTEGER",
+            "ALTER TABLE groups ADD COLUMN idle_action TEXT",
             "CREATE TABLE IF NOT EXISTS account_groups(account_id INTEGER NOT NULL, group_id INTEGER NOT NULL, PRIMARY KEY(account_id, group_id))",
             "INSERT OR IGNORE INTO account_groups(account_id, group_id) SELECT id, group_id FROM accounts WHERE group_id IS NOT NULL",
         ):
@@ -275,7 +290,8 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
                       paused INTEGER NOT NULL DEFAULT 0,
                       priority INTEGER NOT NULL DEFAULT 0,
                       created_at INTEGER NOT NULL,
-                      dynamic_interval_minutes INTEGER
+                      dynamic_interval_minutes INTEGER,
+                      idle_action TEXT
                     )""")
                 _gcols = [r[1] for r in conn.execute("PRAGMA table_info(groups)")]
                 _collist = ", ".join(_gcols)
@@ -400,19 +416,23 @@ def get_flags(keys: list[str]) -> dict[str, str]:
 
 
 # 停机原因标记（保活用，见 init_db 迁移注释）：
-# manual=面板手动停机、threshold=阈值动作停机、schedule=定时关机；
-# ''=无标记。保活只排除 manual/threshold 两类。
-STOP_REASONS = ("manual", "threshold", "schedule")
+# manual=面板手动停机、threshold=阈值动作停机、schedule=定时关机、
+# idle=闲时动作停机；''=无标记。保活只排除 manual/threshold/idle 三类。
+# idle 与 manual/threshold 的区别：idle 的排除是持久的——API 流量刷新
+# 不解除（_stop_exclusion_lifted 只处理 manual/threshold），只在预启动
+# 拉起、手动启动、或刷新发现实例已 Running 时清除。
+STOP_REASONS = ("manual", "threshold", "schedule", "idle")
 STOP_REASON_LABELS = {"manual": "手动停机", "threshold": "阈值停机",
-                      "schedule": "定时关机"}
+                      "schedule": "定时关机", "idle": "闲时停机"}
 # 保活排除的停机原因：手动停机与阈值停机在排除期内不由保活拉起；
 # 排除只到下一次 API 流量刷新为止，刷新显示用量在阈值内即解除。
-KEEPALIVE_EXCLUDED_STOP_REASONS = ("manual", "threshold")
+# idle（闲时停机）同样不由保活拉起，但排除是持久的，不随流量刷新解除。
+KEEPALIVE_EXCLUDED_STOP_REASONS = ("manual", "threshold", "idle")
 
 
 def set_stop_reason(aid: int, reason: str, now: int | None = None) -> None:
     """记停机原因（停机动作成功后调用）。reason 只能是 manual/threshold/
-    schedule，非法值直接报错，不写库。"""
+    schedule/idle，非法值直接报错，不写库。"""
     if reason not in STOP_REASONS:
         raise ValueError(f"停机原因只能是 {STOP_REASONS}，收到 {reason!r}")
     conn = connect()
@@ -680,7 +700,7 @@ def create_group(data: dict) -> dict:
             "fixed_switch_time", "switch_diff_mode", "switch_diff_gb",
             "switch_diff_pct", "time_switch_mode",
             "exclusion_action", "recovery_action", "paused", "priority",
-            "dynamic_interval_minutes"]
+            "dynamic_interval_minutes", "idle_action"]
     vals = [data.get(c) for c in cols]
     vals[0] = (data.get("name") or "").strip() or "未命名分组"
     # 新建未填模式默认负载均衡；显式传 switch_mode=null 时保留 NULL
@@ -751,7 +771,7 @@ def update_group(gid: int, data: dict) -> dict | None:
                "fixed_switch_time", "switch_diff_mode", "switch_diff_gb",
                "switch_diff_pct", "time_switch_mode",
                "exclusion_action", "recovery_action", "paused", "priority",
-               "dynamic_interval_minutes"]
+               "dynamic_interval_minutes", "idle_action"]
     sets = [(k, data[k]) for k in allowed if k in data]
     if any(k == "paused" for k, _ in sets):
         sets = [(k, (1 if v else 0) if k == "paused" else v) for k, v in sets]
@@ -935,7 +955,8 @@ def _norm_exclusion_action(data: dict) -> dict:
 def _norm_group_threshold(data: dict) -> dict:
     """分组级阈值策略归一化/校验：exclusion_action 别名 evict_ddns→none；
     recovery_action 只能是 ''/start/keep_stopped（空=跟随全局），非法报错；
-    exclusion_action 只能是 ''/none/stop/stop_charging（空=跟随全局），非法报错。"""
+    exclusion_action 只能是 ''/none/stop/stop_charging（空=跟随全局），非法报错；
+    idle_action 只能是 ''/none/stop/stop_charging（空=跟随全局），非法报错。"""
     data = _norm_exclusion_action(data)
     excl = data.get("exclusion_action")
     if excl is not None and excl not in ("", "none", "stop", "stop_charging"):
@@ -943,6 +964,9 @@ def _norm_group_threshold(data: dict) -> dict:
     ra = data.get("recovery_action")
     if ra is not None and ra not in ("", "start", "keep_stopped"):
         raise ValueError("阈值恢复操作只能是 start/keep_stopped（空=跟随全局）")
+    idle = data.get("idle_action")
+    if idle is not None and idle not in ("", "none", "stop", "stop_charging"):
+        raise ValueError("闲时动作只能是 none/stop/stop_charging（空=跟随全局）")
     return data
 
 
@@ -1027,7 +1051,8 @@ def update_account(aid: int, data: dict) -> dict | None:
                "billing_balance_currency", "instance_type", "instance_spec",
                "zone_id",
                "billing_updated_at",
-               "last_seen_at", "ddns_enabled"]
+               "last_seen_at", "ddns_enabled",
+               "threshold_override_action", "threshold_override_month"]
     sets = [(k, data[k]) for k in allowed if k in data]
     if not sets and "group_ids" not in data:
         return get_account(aid)

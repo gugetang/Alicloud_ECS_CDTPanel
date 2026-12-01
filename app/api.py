@@ -203,16 +203,31 @@ def _public_account(a: dict, serving_map: dict[int, str] | None = None,
     out["exclusion_action_effective"] = engine._norm_exclusion(
         (_g.get("exclusion_action") if _g else None)
         or settings.get("exclusion_action") or "none")
+    # 按实例临时阀值动作覆盖（本月内有效，流量重置即跨月后自动失效）：
+    # threshold_override_active=true 时该实例的阈值动作是仅踢出ddns、
+    # 不停机，与系统 exclusion_action_effective 无关。
+    _ov_month = (a.get("threshold_override_month") or "").strip()
+    _ov_action = (a.get("threshold_override_action") or "").strip().lower()
+    try:
+        _cur_month = scheduler._month_key(scheduler._now())
+    except Exception:
+        _cur_month = ""
+    out["threshold_override_active"] = bool(
+        _ov_action == "none" and _ov_month and _ov_month == _cur_month)
+    out["threshold_override_month"] = _ov_month
+    out["idle_action_effective"] = engine._norm_idle_action(
+        (_g.get("idle_action") if _g else None)
+        or settings.get("idle_action") or "none")
     out["recovery_action_effective"] = (
         (_g.get("recovery_action") if _g else None)
         or settings.get("threshold_recovery_action") or "start")
     out["switch_diff_mode_effective"] = (
         a.get("switch_diff_mode") or settings.get("switch_diff_mode") or "percent")
-    # 停机原因小字（卡片上显示“手动停机/阈值停机，保活不拉起”）：
-    # 只有已停机且标记为手动/阈值停机时才显示。
+    # 停机原因小字（卡片上显示“手动停机/阈值停机/闲时停机，保活不拉起”）：
+    # 只有已停机且标记为手动/阈值/闲时停机时才显示。
     _sr = (a.get("stop_reason") or "").strip().lower()
     if (a.get("instance_status") or "").strip() == "Stopped" \
-            and _sr in ("manual", "threshold"):
+            and _sr in ("manual", "threshold", "idle"):
         out["stop_reason_label"] = (
             f"{db.STOP_REASON_LABELS[_sr]}，保活不拉起")
     else:
@@ -763,11 +778,11 @@ def update_group(gid: int, body: dict, _: bool = Depends(_admin_required)):
         raise HTTPException(400, str(e))
     if not row:
         raise HTTPException(404, "分组不存在")
-    # 运行模式 / 切换模式（差值规则与阈值）/ 切换时间变了 → 立即对比一次，
-    # 重新判断池内已选中的实例谁该服务（不等调度刷新）。
+    # 运行模式 / 切换模式（差值规则与阈值）/ 切换时间 / 闲时动作变了 →
+    # 立即对比一次，重新判断池内已选中的实例谁该服务（不等调度刷新）。
     if old is not None:
         _mode_keys = ("switch_mode", "switch_diff_mode", "switch_diff_pct",
-                      "switch_diff_gb", "dynamic_interval_minutes")
+                      "switch_diff_gb", "dynamic_interval_minutes", "idle_action")
         if any(old.get(k) != row.get(k) for k in _mode_keys):
             scheduler.request_immediate_compare()
     return _public_group(row)
@@ -1048,20 +1063,78 @@ def refresh_account(aid: int, _: bool = Depends(_admin_required)):
 @router.post("/accounts/{aid}/start")
 def start_account(aid: int, _: bool = Depends(_admin_required)):
     a, client, AliyunError = _account_client(aid)
+    # 闲时停机 / 阈值停机的实例被手动开机：清停机标记（与手动启动清
+    # stop_reason 的既有行为一致），但它们仍受各自的动作管辖——闲时
+    # 动作 / 阈值动作会在下一轮调度重判时再次处理。
+    _reason = (a.get("stop_reason") or "").strip().lower()
+    was_idle = _reason == "idle"
+    was_threshold = _reason == "threshold"
     try:
         client.start_instance()
     except AliyunError as exc:
         raise HTTPException(400, f"启动失败：{exc}")
     db.add_event("info", "手动启动", f"{a['name']} 已发送启动指令", account_id=aid)
-    # 推送：实例启动，原因=手动操作（开关默认开）
-    Notifier(db.get_settings()).send(
-        "instance_start", "实例启动", f"{a['name']} 已启动，原因：手动操作")
+    if was_idle:
+        # 警告通知：手动开机后不立即再停机，但下一轮调度会重新判断——
+        # 仍不在服务则按闲时动作再次停机。只推这一条，不再另推通用的
+        # “实例启动”，避免一次手动开机推两条。
+        Notifier(db.get_settings()).send(
+            "instance_start", "手动启动闲时停机实例",
+            f"{a['name']} 是闲时动作停机的实例，已手动开机；下一轮调度会重新"
+            f"判断，若仍不在服务则会再次按闲时动作停机")
+    elif was_threshold:
+        # 警告通知：已超保护阈值，N 秒后下一轮重判时若仍超阈值会再次停机
+        # （阈值动作全局覆盖，见 engine._threshold_apply_all）；或把阈值
+        # 动作改成“仅踢出、不停机”，就不会再被停机。只推这一条。
+        _settings = db.get_settings()
+        _used = a.get("traffic_used_gb")
+        _quota = a.get("quota_gb")
+        _rate = ((_used / _quota * 100.0)
+                 if _used is not None and _quota else None)
+        _thr = a.get("protection_threshold_pct")
+        if _thr is None:
+            try:
+                _thr = float(_settings.get("protection_threshold_pct", 95))
+            except (TypeError, ValueError):
+                _thr = 95.0
+        _rate_txt = (f"（用量 {_rate:.1f}% / 阈值 {_thr:.0f}%）"
+                     if _rate is not None else "（已超保护阈值）")
+        _n = scheduler.seconds_until_next_round()
+        Notifier(_settings).send(
+            "instance_start", "手动启动阈值停机实例",
+            f"{a['name']} 已超保护阈值{_rate_txt}，已手动开机；{_n} 秒后下一轮"
+            f"调度重判，若仍超阈值会再次停机。或把阈值动作改成“仅踢出、"
+            f"不停机”，就不会再被停机")
+    else:
+        # 推送：实例启动，原因=手动操作（开关默认开）
+        Notifier(db.get_settings()).send(
+            "instance_start", "实例启动", f"{a['name']} 已启动，原因：手动操作")
     row = scheduler.refresh_one_account(aid)
     # 手动启动成功 → 清停机原因标记，保活恢复默认拉起
     db.clear_stop_reason(aid)
-    # 选中的实例被拉起/开机 → 立即对比一次，重新判断谁该服务
-    if db.get_account_group_ids(aid):
+    # 选中的实例被拉起/开机 → 立即对比一次，重新判断谁该服务；
+    # 闲时停机 / 阈值停机手动开机除外：不触发立即对比（否则 5 秒后立即
+    # 对比就会把它再次停掉，手动开机等于没开），等下一轮调度再判断。
+    if db.get_account_group_ids(aid) and not (was_idle or was_threshold):
         scheduler.request_immediate_compare()
+    return _public_row(db.get_account(aid))
+
+
+@router.post("/accounts/{aid}/threshold-action-override")
+def set_threshold_action_override(aid: int, _: bool = Depends(_admin_required)):
+    """按实例临时改阀值动作：本月内仅踢出ddns、不停机；流量重置（跨月）
+    后自动恢复系统动作（分组级/全局 exclusion_action）。
+    只改这一台实例、不改系统设置。用于手动拉起超阈值实例后，避免它在
+    下一轮调度时再次被阀值动作停机。"""
+    a = db.get_account(aid)
+    if not a:
+        raise HTTPException(404, "账户不存在")
+    month = scheduler._month_key(scheduler._now())
+    db.update_account(aid, {"threshold_override_action": "none",
+                            "threshold_override_month": month})
+    db.add_event("info", "更改阀值动作",
+                 f"{a['name']} 阀值动作已改为仅踢出ddns（至本月底流量重置后"
+                 f"恢复系统动作）", account_id=aid)
     return _public_row(db.get_account(aid))
 
 
@@ -1475,6 +1548,9 @@ def _validate_settings(data: dict) -> None:
             data["exclusion_action"] = "none"
         if data["exclusion_action"] not in ("none", "stop", "stop_charging"):
             raise HTTPException(400, "exclusion_action 只能是 none/stop/stop_charging")
+    if "idle_action" in data:
+        if data["idle_action"] not in ("none", "stop", "stop_charging"):
+            raise HTTPException(400, "idle_action 只能是 none/stop/stop_charging")
     if "daily_report_time" in data and not re.fullmatch(
             r"([01]\d|2[0-3]):[0-5]\d", str(data["daily_report_time"])):
         raise HTTPException(400, "daily_report_time 必须是 HH:MM 格式")

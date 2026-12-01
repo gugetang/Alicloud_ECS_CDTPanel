@@ -30,6 +30,11 @@ _stop = threading.Event()
 _thread: threading.Thread | None = None
 _wake = threading.Event()
 _last_run: dict = {}
+# 上次调度循环迭代结束（进入 _wake.wait 前）的时间戳：供
+# seconds_until_next_round() 算下一轮判断的倒计时。循环每 60 秒一轮，
+# 阈值/闲时在每轮都重判，所以手动开机的阈值停机实例最迟在下一轮
+# （60 秒内）被重判。调度器还没跑过一轮时为 0。
+_last_loop_tick_ts: float = 0.0
 _lock = threading.Lock()
 _thread_lock = threading.Lock()
 # 成员变更触发的立即对比：置位后由调度线程下一轮消费（_lock 串行，
@@ -39,6 +44,15 @@ _immediate_compare = False
 # 延迟这么久比一次，避免来回切 DNS 抖动。
 IMMEDIATE_COMPARE_DELAY_SECONDS = 5.0
 _immediate_compare_timer: threading.Timer | None = None
+
+# 闲时预启动定时器（time/dynamic 模式）：按组记，键=分组 id，
+# 值=(Timer, 切换时刻 ISO)。调度线程每轮重算下一次切换时刻，变了就
+# 取消重建；切换时刻已过/无计划切换时取消。load_balance 没有计划切换
+# 时刻，预启动走引擎的差值余量，不用定时器。
+_prestart_timers: dict[int, tuple[threading.Timer, str]] = {}
+# 预启动只在切换时刻临近时布防（秒）：调度线程每 60 秒一轮，留足余量，
+# 保证切换前一定有一次循环能布上定时器。
+PRESTART_ARM_HORIZON_SECONDS = 120
 
 
 def _tz():
@@ -105,7 +119,9 @@ def _to_views(accounts: list[dict], settings: dict,
             daily_off_time=a.get("daily_off_time") or "20:00",
             recovery_action=(_g.get("recovery_action") if _g else None),
             ddns_enabled=bool(a.get("ddns_enabled", 1)),
-            stop_reason=a.get("stop_reason") or ""))
+            stop_reason=a.get("stop_reason") or "",
+            threshold_override_action=a.get("threshold_override_action") or "",
+            threshold_override_month=a.get("threshold_override_month") or ""))
     return views
 
 
@@ -135,6 +151,7 @@ def _to_group_views(groups: list[dict]) -> list[engine.GroupView]:
         dynamic_interval_minutes=g.get("dynamic_interval_minutes"),
         exclusion_action=g.get("exclusion_action"),
         recovery_action=g.get("recovery_action"),
+        idle_action=g.get("idle_action"),
         paused=bool(g.get("paused"))) for g in groups]
 
 
@@ -184,6 +201,32 @@ def _accumulate_nic(a: dict, out_bps: float | None, in_bps: float | None,
                                 "nic_used_month": month,
                                 "nic_sampled_at": now_ts})
     return new_out, new_in
+
+
+def _detect_provider_stop(a: dict, new_status: str, settings: dict) -> None:
+    """非正常停机判定（商家停机）。
+
+    刷新前实例在 Running，刷新后变 Stopped，且没有任何面板已知的停机
+    原因（manual/threshold/schedule/idle）——面板没停它，判定为商家侧
+    停机（阿里云侧停机/意外停机），记事件并通知“已被商家停机，已自动拉起”。
+    拉起本身由同轮 plan_reconcile 的保活循环完成（无标记的停机默认拉起，
+    见 engine._plan_single 文末保活循环；仍受 is_allocatable 约束——超
+    保护阈值或不在每日开机窗口内的不会拉起），本函数只负责判定与通知。
+    上一轮已是 Stopped 的不重复判定（只看 Running → Stopped 的转变），
+    避免每轮刷新都对同一台重复通知。调用方是 refresh_cloud_status
+    （拿刷新前后的快照比对，a 是刷新前的行，new_status 是刷新后的状态）。
+    """
+    prev_status = (a.get("instance_status") or "").strip()
+    if prev_status != "Running" or (new_status or "").strip() != "Stopped":
+        return
+    reason = (a.get("stop_reason") or "").strip().lower()
+    if reason in db.STOP_REASONS:
+        return  # 面板已知的正常停机：手动/阈值/定时/闲时，都不是商家停机
+    title = "商家停机"
+    body = f"{a['name']} 被商家停机（非正常停机），已自动拉起"
+    db.add_event("provider_stop", title, body, account_id=a["id"])
+    log.warning("商家停机：%s 被商家停机（非正常停机），已自动拉起", a["name"])
+    Notifier(settings).send("provider_stop", title, body)
 
 
 def _refresh_one(a: dict, settings: dict) -> None:
@@ -318,7 +361,17 @@ def refresh_cloud_status(settings: dict) -> list[dict]:
     else:
         for a in due:
             _refresh_one_safe(a, settings)
-    return db.list_accounts()
+    updated = db.list_accounts()
+    # 非正常停机判定（商家停机）：只在调度器刷新路径做（refresh_cloud_status），
+    # 面板手动刷新（refresh_one_account）不走这里——手动停机后紧跟的刷新
+    # 可能正好看到 Stopped，会误判成商家停机。拿刷新前后的快照比对：
+    # 刷新前 Running、刷新后 Stopped、且无面板已知的停机原因，才判定。
+    _old_by_id = {a["id"]: a for a in accounts}
+    for _new in updated:
+        _old = _old_by_id.get(_new["id"])
+        if _old is not None:
+            _detect_provider_stop(_old, _new.get("instance_status") or "", settings)
+    return updated
 
 
 # 并行刷新线程数：阿里云接口以网络等待为主，5 路并行足够把一轮
@@ -660,6 +713,14 @@ def run_once(dry_run: bool = False, refresh: bool = True,
             # 恢复线以下时解除（_stop_exclusion_lifted，沿用现有恢复线），
             # 与阈值恢复逻辑一致。
             db.set_stop_reason(_act.account_id, "threshold")
+    for _act in plan.actions:
+        if _act.kind == "stop" and _act.reason == "idle" and _act.account_id:
+            # 闲时动作停机 → 记 idle，保活不再拉起；排除是持久的，不随
+            # API 流量刷新解除（_stop_exclusion_lifted 只处理 manual/
+            # threshold），只在预启动拉起、手动启动、或刷新发现实例已
+            # Running 时清除。只改标记，不动 ddns_enabled / 分组关系，
+            # 停机后仍是被选中的成员。
+            db.set_stop_reason(_act.account_id, "idle")
     _log_keepalive_skips(accounts, plan.keepalive_skipped)
     # 阈值报警：刷新后的用量首次跨 80% 时推一次（见 _check_threshold_alarms）
     _check_threshold_alarms(settings, accounts, notifier)
@@ -1262,6 +1323,17 @@ def last_run() -> dict:
 DDNS_CHECK_INTERVAL_SECONDS = 60  # DDNS 检查固定每分钟一次，无后端设置
 
 
+def seconds_until_next_round() -> int:
+    """到下一轮调度判断（阈值/闲时重判）的秒数。循环每 60 秒一轮，
+    下一轮在上次迭代结束（进入等待）后 60 秒时跑；提前唤醒（如别的
+    成员变更触发立即对比）会更早，倒计时是上限估计。调度器还没跑过
+    一轮时返回整 60 秒。"""
+    if _last_loop_tick_ts <= 0:
+        return DDNS_CHECK_INTERVAL_SECONDS
+    remaining = _last_loop_tick_ts + DDNS_CHECK_INTERVAL_SECONDS - time.time()
+    return max(0, int(remaining))
+
+
 def ddns_check() -> dict:
     """DDNS 检查：每分钟一次（硬编码，无后端设置）。刷新到期的账户
     （按各账户生效的 API 刷新时间：自定义或跟随全局），再用库里已有
@@ -1311,6 +1383,15 @@ def _loop() -> None:
         except Exception as exc:  # noqa: BLE001
             log.exception("调度轮次失败: %s", exc)
             db.add_event("error", "调度异常", str(exc)[:300])
+        # 闲时预启动定时器：每轮重算各分组下一次切换时刻，临近了就布防
+        try:
+            _refresh_idle_prestart_timers()
+        except Exception as exc:  # noqa: BLE001
+            log.exception("闲时预启动定时器刷新失败: %s", exc)
+        # 记一轮结束时刻：下一轮判断（阈值/闲时重判）在 60 秒后，
+        # 手动开机的阈值停机实例警告里的倒计时就按这个算。
+        global _last_loop_tick_ts
+        _last_loop_tick_ts = time.time()
         _wake.wait(timeout=DDNS_CHECK_INTERVAL_SECONDS)
         _wake.clear()
 
@@ -1334,9 +1415,18 @@ def start() -> None:
 
 def stop(timeout: float = 30) -> None:
     """停掉调度线程并等本轮结束（带超时 join，避免停机接口一直挂起）。
-    仍在跑一轮时 _loop 会在轮次结束、进入 _wake.wait 前退出。"""
+    仍在跑一轮时 _loop 会在轮次结束、进入 _wake.wait 前退出。
+    同时取消闲时预启动定时器（daemon 线程，不拦进程退出，这里只是
+    让停掉的调度器不再拉起实例）。"""
     _stop.set()
     _wake.set()
+    with _lock:
+        for timer, _ in list(_prestart_timers.values()):
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        _prestart_timers.clear()
     with _thread_lock:
         t = _thread
     if t is not None:
@@ -1378,3 +1468,151 @@ def _take_immediate_compare() -> bool:
             _immediate_compare = False
             return True
         return False
+
+
+# ---------------------------------------------------------------------------
+# 闲时预启动（time/dynamic 模式，切换前 30 秒）
+# ---------------------------------------------------------------------------
+
+def _idle_prestart_target(gid: int) -> engine.AccountView | None:
+    """闲时预启动的目标：该组用量最低的可分配成员，且不是当前服务者。
+    返回 engine.AccountView 或 None（无切换目标/已是当前服务者/无成员）。
+    只读库，不调云 API。"""
+    try:
+        groups = db.list_groups()
+        gview = next((x for x in _to_group_views(groups)
+                      if x.id == int(gid)), None)
+        if gview is None:
+            return None
+        settings = db.get_settings()
+        cfg_obj = engine.Config.from_settings(settings)
+        gcfg = engine._group_config(gview, cfg_obj)
+        accounts = db.list_accounts()
+        domains = db.list_domains()
+        dom = next((d for d in domains
+                    if d.get("group_id") == int(gid) and d.get("enabled")), None)
+        current_id = dom.get("current_account_id") if dom else None
+        now = _now()
+        views = _to_views(accounts, settings, groups)
+        pool = [v for v in engine.sorted_accounts(views)
+                if engine._account_in_group(v, int(gid))
+                and engine.is_allocatable(v, gcfg, now)]
+        if not pool:
+            return None
+        target = pool[0]
+        if target.id == current_id:
+            return None  # 已是当前服务者，无切换
+        return target
+    except Exception as exc:  # noqa: BLE001
+        log.warning("闲时预启动目标计算失败（分组 %s）: %s", gid, exc)
+        return None
+
+
+def _do_idle_prestart(gid: int, switch_time_iso: str) -> None:
+    """预启动定时器回调（切换前 30 秒）：把下一个实例拉起来。
+    只拉 stop_reason 为 idle/空的停机实例（手动停机与阈值停机不拉，
+    与引擎的 idle_prestart 一致）；Running/Starting/Pending 的不用拉。
+    拉起成功即清 idle 标记。失败只记日志/事件，不影响切换轮次
+    （切换轮次里目标停机时照常先拉起再切 DNS）。"""
+    with _lock:
+        _prestart_timers.pop(gid, None)
+    try:
+        target = _idle_prestart_target(gid)
+        if target is None:
+            return
+        row = db.get_account(target.id)
+        if row is None:
+            return
+        if (row.get("instance_status") or "") in ("Running", "Starting", "Pending"):
+            return  # 已在跑/正在开机，不用拉
+        reason = (row.get("stop_reason") or "").strip().lower()
+        if reason not in ("idle", ""):
+            return  # 手动停机/阈值停机/定时关机：不拉
+        settings = db.get_settings()
+        secret = decrypt_secret(row.get("access_key_secret_enc") or "")
+        client = AliyunClient(row, secret)
+        client.start_instance()
+        # 拉起成功 → 清 idle 标记（保活恢复默认拉起；切换轮次里目标
+        # 已无标记，正常切 DNS）。
+        db.clear_stop_reason(target.id)
+        log.info("闲时预启动：%s 已提前开机（切换时刻 %s）",
+                 target.name, switch_time_iso)
+        db.add_event("schedule", "闲时预启动",
+                     f"{target.name} 已提前 30 秒开机，准备接替服务",
+                     account_id=target.id)
+        Notifier(settings).send(
+            "instance_start", "实例启动",
+            f"{target.name} 已启动，原因：闲时预启动（切换前 30 秒）")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("闲时预启动失败（分组 %s）: %s", gid, exc)
+        db.add_event("error", "闲时预启动失败",
+                     f"分组 {gid} 预启动失败：{brief_error(exc)}")
+
+
+def _refresh_idle_prestart_timers() -> None:
+    """重算各分组的闲时预启动定时器（调度线程每轮调用）。
+    只对 idle_action != none 且模式为 time/dynamic（both 按时间触发算）
+    的分组布防：用 engine.next_switch_time 算下一次计划切换时刻，
+    在切换前 30 秒布一个一次性 Timer；切换时刻变了/没了就取消重建。
+    load_balance 没有计划切换时刻，预启动走引擎的差值余量，不用定时器。"""
+    try:
+        settings = db.get_settings()
+        groups = db.list_groups()
+        cfg_obj = engine.Config.from_settings(settings)
+        now = _now()
+        flag_keys = ([f"fixed_done:{g['id']}" for g in groups]
+                     + [f"last_time_switch:{g['id']}" for g in groups])
+        flags = db.get_flags(flag_keys)
+        wanted: dict[int, tuple[dt.datetime, str]] = {}
+        for g in groups:
+            gid = int(g["id"])
+            if g.get("paused"):
+                continue
+            gview = next((x for x in _to_group_views(groups) if x.id == gid), None)
+            if gview is None:
+                continue
+            gcfg = engine._group_config(gview, cfg_obj)
+            if engine._eff_idle_action(gcfg) not in ("stop", "stop_charging"):
+                continue
+            mode = (gcfg.switch_mode or "").strip().lower()
+            if mode not in ("time", "dynamic", "both"):
+                continue
+            # 注意：flags.get() 取到的是旗标“值”（ISO 时间串），_flag_dt()
+            # 要的是“键”——直接传值会把它当键再查一次，永远查不到、
+            # anchor 恒为 None，定时器只能靠 interval_start_time 的整点
+            # 回退布防（只在整点前 2 分钟内偶然命中）。用 _parse_flag_dt
+            # 直接解析值。run_once 里同名调用（anchor_by_group）有同样
+            # 问题，但那是既有行为（间隔切换靠开始时间回退），本 PR 不动。
+            anchor = _parse_flag_dt(flags.get(f"last_time_switch:{gid}", ""), now)
+            fixed_done = set(filter(None, [flags.get(f"fixed_done:{gid}", "")]))
+            nxt = engine.next_switch_time(now, gcfg, anchor, fixed_done)
+            if nxt is None:
+                continue
+            fire_at = nxt - dt.timedelta(seconds=engine.IDLE_PRESTART_LEAD_SECONDS)
+            delay = (fire_at - now).total_seconds()
+            if delay <= 0:
+                continue  # 已过切换前 30 秒：本轮切换直接处理，不补布防
+            if delay > PRESTART_ARM_HORIZON_SECONDS:
+                continue  # 还早：等临近了再布（避免定时器挂太久、设置改了还按旧时刻跑）
+            wanted[gid] = (fire_at, nxt.isoformat())
+        with _lock:
+            # 取消不再需要 / 切换时刻变了的定时器
+            for gid in list(_prestart_timers):
+                if gid not in wanted or _prestart_timers[gid][1] != wanted[gid][1]:
+                    try:
+                        _prestart_timers[gid][0].cancel()
+                    except Exception:
+                        pass
+                    _prestart_timers.pop(gid, None)
+            # 布新的
+            for gid, (fire_at, switch_iso) in wanted.items():
+                if gid in _prestart_timers:
+                    continue
+                delay = max(0.0, (fire_at - _now()).total_seconds())
+                timer = threading.Timer(delay, _do_idle_prestart,
+                                        args=[gid, switch_iso])
+                timer.daemon = True
+                timer.start()
+                _prestart_timers[gid] = (timer, switch_iso)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("闲时预启动定时器刷新失败: %s", exc)

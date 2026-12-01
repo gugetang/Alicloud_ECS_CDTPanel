@@ -29,42 +29,14 @@ const SUB_TABS: [SubTab, string][] = [
 
 const BUILTIN_REGIONS: { region_id: string; local_name: string }[] = [
   { region_id: "cn-hongkong", local_name: "中国香港" },
+  { region_id: "ap-southeast-1", local_name: "新加坡" },
+  { region_id: "ap-northeast-1", local_name: "东京" },
+  { region_id: "us-west-1", local_name: "硅谷" },
+  { region_id: "eu-central-1", local_name: "法兰克福" },
   { region_id: "cn-beijing", local_name: "北京" },
   { region_id: "cn-shanghai", local_name: "上海" },
   { region_id: "cn-shenzhen", local_name: "深圳" },
   { region_id: "cn-hangzhou", local_name: "杭州" },
-  { region_id: "cn-chengdu", local_name: "成都" },
-  { region_id: "cn-guangzhou", local_name: "广州" },
-  { region_id: "cn-nanjing", local_name: "南京" },
-  { region_id: "cn-wuhan", local_name: "武汉" },
-  { region_id: "cn-xian", local_name: "西安" },
-  { region_id: "cn-chongqing", local_name: "重庆" },
-  { region_id: "cn-tianjin", local_name: "天津" },
-  { region_id: "cn-qingdao", local_name: "青岛" },
-  { region_id: "cn-zhengzhou", local_name: "郑州" },
-  { region_id: "cn-heyuan", local_name: "河源" },
-  { region_id: "cn-fuzhou", local_name: "福州" },
-  { region_id: "ap-southeast-1", local_name: "新加坡" },
-  { region_id: "ap-southeast-2", local_name: "悉尼" },
-  { region_id: "ap-southeast-3", local_name: "吉隆坡" },
-  { region_id: "ap-southeast-5", local_name: "雅加达" },
-  { region_id: "ap-southeast-6", local_name: "马尼拉" },
-  { region_id: "ap-southeast-7", local_name: "曼谷" },
-  { region_id: "ap-northeast-1", local_name: "东京" },
-  { region_id: "ap-northeast-2", local_name: "首尔" },
-  { region_id: "ap-south-1", local_name: "孟买" },
-  { region_id: "ap-south-2", local_name: "海得拉巴" },
-  { region_id: "ap-east-1", local_name: "香港" },
-  { region_id: "us-east-1", local_name: "弗吉尼亚" },
-  { region_id: "us-west-1", local_name: "硅谷" },
-  { region_id: "eu-west-1", local_name: "都柏林" },
-  { region_id: "eu-central-1", local_name: "法兰克福" },
-  { region_id: "eu-west-3", local_name: "巴黎" },
-  { region_id: "eu-north-1", local_name: "斯德哥尔摩" },
-  { region_id: "me-east-1", local_name: "迪拜" },
-  { region_id: "me-central-1", local_name: "阿布扎比" },
-  { region_id: "sa-east-1", local_name: "圣保罗" },
-  { region_id: "af-south-1", local_name: "开普敦" },
 ];
 
 // 区域英文缩写：列表与卡片里只显示缩写（如 cn-hongkong → HK、ap-northeast-2 → SEL）。
@@ -216,13 +188,6 @@ const trafficCell = (a: Any, isNic: boolean) => isNic ? (
 const shortVersion = (v: string | null | undefined) => {
   if (!v) return "";
   return v.startsWith("v") ? v : v.slice(0, 7);
-};
-// 页脚只显示已发布的版本标签（如 v2.8.6）：
-// 带提交后缀（v2.8.6-2-gXXXX）、纯 SHA、dev 一律不显示版本号。
-const releaseTag = (v: string | null | undefined) => {
-  if (!v) return "";
-  const m = /^v\d+\.\d+\.\d+/.exec(v);
-  return m ? m[0] : "";
 };
 const maskIp = (ip: string | null | undefined) => {
   if (!ip) return "—";
@@ -576,16 +541,12 @@ function SiteFooter({ version }: { version?: string }) {
 }
 
 // ---------------- 首次登录：填写管理员信息 ----------------
-// 右上角与登录页同一排按钮：语言 / 主题 / 风格（不含退出，注册页无处可退）。
-function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { onDone: () => void; onSkip: () => void; theme: string; setTheme: (v: string) => void; accent: string; setAccent: (v: string) => void }) {
-  const { lang, setLang, t } = useI18n();
+function SetupScreen({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
+  const { t } = useI18n();
   const [name, setName] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [msg, setMsg] = useState("");
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [langMenuOpen, setLangMenuOpen] = useState(false);
-  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const submit = async () => {
     if (pw.length < 6) { setMsg(t("密码至少 6 位")); return; }
     if (pw !== pw2) { setMsg(t("两次密码不一致")); return; }
@@ -597,66 +558,6 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
   };
   return (
     <>
-    <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
-      <div className="theme-menu">
-        <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setAccentMenuOpen(false); }}>
-          <span className="lang-on">{lang === "zh" ? "中" : "En"}</span>
-        </button>
-        {langMenuOpen && (
-          <>
-            <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
-            <div className="menu">
-              <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }}>
-                <span>简体中文</span>
-                <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
-              </button>
-              <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }}>
-                <span>English</span>
-                <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-      <div className="theme-menu">
-        <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setAccentMenuOpen(false); }}>
-          <ThemeIcon theme={theme} size={18} />
-        </button>
-        {themeMenuOpen && (
-          <>
-            <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
-            <div className="menu">
-              {(["light", "dark", "system"] as const).map((v) => (
-                <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }}>
-                  <span className="menu-ico"><ThemeIcon theme={v} /></span>
-                  <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
-                  <span className="menu-check">{theme === v ? "✓" : ""}</span>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
-      <div className="theme-menu">
-        <button className="btn ghost theme-btn" aria-label={t("主题风格")} title={t("主题风格")} onClick={() => { setAccentMenuOpen(!accentMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); }}>
-          <PaletteIcon size={18} />
-        </button>
-        {accentMenuOpen && (
-          <>
-            <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
-            <div className="menu">
-              {ACCENTS.map((a) => (
-                <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)}>
-                  <span className="menu-swatch" style={{ background: a.gradient }} />
-                  <span>{lang === "zh" ? a.zh : a.en}</span>
-                  <span className="menu-check">{accent === a.id ? "✓" : ""}</span>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
-    </div>
     <div className="auth-wrap">
       <div className="card">
         <div className="auth-title">{t("欢迎使用 CDT 面板")}</div>
@@ -923,6 +824,8 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
   // 分组级阈值策略：空=跟随系统
   const [gExcl, setGExcl] = useState((g.exclusion_action as string) ?? "");
   const [gRecovery, setGRecovery] = useState((g.recovery_action as string) ?? "");
+  // 分组级闲时动作：空=跟随系统
+  const [gIdle, setGIdle] = useState((g.idle_action as string) ?? "");
   // 负载均衡是否跟随系统：相关参数全为空即跟随系统（后端 NULL=继承全局）
   const lbFollowGlobal = g.switch_diff_mode == null && g.switch_diff_pct == null && g.switch_diff_gb == null && g.dynamic_interval_minutes == null;
   // 运行模式的有效值：分组未填（跟随系统）时继承全局；全局默认 both
@@ -1128,6 +1031,15 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
           { value: "start", label: t("恢复时拉起"), title: t("流量恢复后自动拉起实例") },
           { value: "keep_stopped", label: t("恢复入池但保持停机"), title: t("流量恢复后重新加入轮巡，但保持停机") },
         ]} onChange={(v) => { setGRecovery(v); savePatch({ recovery_action: v }); }} />
+      </div>
+      <div style={{ marginTop: 12, paddingLeft: "2em" }}>
+        <label className="lbl">{t("闲时动作")}</label>
+        <Seg value={gIdle} options={[
+          { value: "", label: t("跟随系统") },
+          { value: "none", label: t("不处理"), title: t("不处理：未在服务的实例保持运行（现有行为）") },
+          { value: "stop", label: t("停机"), title: t("未在服务的实例闲时停机，切换前提前拉起") },
+          { value: "stop_charging", label: t("节省停机"), title: t("未在服务的实例闲时节省停机，切换前提前拉起") },
+        ]} onChange={(v) => { setGIdle(v); savePatch({ idle_action: v }); }} />
       </div>
       </>)}
       </>)}
@@ -2341,6 +2253,20 @@ export default function App() {
       setActing((m) => { const n = { ...m }; delete n[a.id]; return n; });
     }
   };
+  // ---------- 更改阀值动作：按实例临时改成仅踢出ddns、不停机 ----------
+  // 只改这一台实例、只到本月底流量重置（跨月后自动恢复系统动作）。
+  // 用于手动拉起超阈值实例后，避免它在下一轮调度时再次被阀值动作停机。
+  const changeThresholdAction = async (a: Any) => {
+    setActing((m) => ({ ...m, [a.id]: "threshold-override" }));
+    try {
+      await post(`/api/accounts/${a.id}/threshold-action-override`, {});
+      setMsg(t("已改为仅踢出ddns：{name} 阀值动作已改为仅踢出ddns，至本月底流量重置后恢复系统动作", { name: a.name }));
+      await load();
+    } catch (e) { setMsg(String((e as Error).message)); }
+    finally {
+      setActing((m) => { const n = { ...m }; delete n[a.id]; return n; });
+    }
+  };
   // ---------- 更换 EIP：申请新 EIP → 解绑旧 EIP → 绑定新 EIP → 带宽与旧 EIP 一致
   // → DNS 切到新 IP → 释放旧 EIP。公网 IP 会变，域名解析跟着切换；中途失败
   // 后端会回滚（释放新 EIP、旧 EIP 尽量绑回），只对 ECS 实例有效。
@@ -2399,6 +2325,8 @@ export default function App() {
   // ---------- 全局设置页的按键式选择：与 settings 同步 ----------
   const [sExcl, setSExcl] = useState("none");
   const [sRecovery, setSRecovery] = useState("start");
+  // 全局闲时动作：none=不处理（默认），stop=停机，stop_charging=节省停机
+  const [sIdle, setSIdle] = useState("none");
   const [sDiffMode, setSDiffMode] = useState("percent");
   // 切换阀值三选一的有效模式：percent / gb / dynamic（动态模式时全局 switch_mode 为 dynamic）
   const [sMode, setSMode] = useState("percent");
@@ -2422,6 +2350,7 @@ export default function App() {
   useEffect(() => {
     setSExcl(settings.exclusion_action ?? "none");
     setSRecovery(settings.threshold_recovery_action ?? "start");
+    setSIdle(settings.idle_action ?? "none");
     setSDiffMode(settings.switch_diff_mode ?? "percent");
     setSMode(settings.switch_mode === "dynamic" ? "dynamic" : (settings.switch_diff_mode ?? "percent"));
     setSRunMode(settings.switch_mode === "time" ? "time" : "load_balance");
@@ -2472,6 +2401,7 @@ export default function App() {
       dynamic_interval_minutes: sDynInterval === "0" ? Math.max(30, Number(sDynCustVal) || 30) : Number(sDynInterval),
       exclusion_action: sExcl,
       threshold_recovery_action: sRecovery,
+      idle_action: sIdle,
       api_refresh_minutes: sRefresh === "custom" ? (Number(sRefreshCustVal) || 5) : sRefresh,
       // 不刷新（0）= 关闭调度；选分钟数 = 开始调度。跟暂停开关同步，
       // 让后端已有的暂停逻辑直接生效。
@@ -2518,7 +2448,7 @@ export default function App() {
   if (authState === "setup") {
     return (
       <div className="app">
-        <SetupScreen onDone={() => { setAuthState("authed"); }} onSkip={() => { setAuthState("authed"); }} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} />
+        <SetupScreen onDone={() => { setAuthState("authed"); }} onSkip={() => { setAuthState("authed"); }} />
       </div>
     );
   }
@@ -2750,7 +2680,7 @@ export default function App() {
             <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
               <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
               <div style={{ marginTop: "auto", paddingTop: 8 }}>
-                <span style={{ color: "var(--accent)" }}>{t("API频率")}: {Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
+                <span style={{ color: "var(--accent)" }}>{t("调度")}{(status?.scheduler as Any)?.paused ? t("已暂停") : t("运行中")} · {t("API 刷新")} {Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
               </div>
             </div>
             <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
@@ -2767,14 +2697,12 @@ export default function App() {
                 )}
               </div>
             </div>
-            <div className={`card dash-yellow${selectedDash === "traffic" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column", justifyContent: "center" }} onClick={() => setSelectedDash(selectedDash === "traffic" ? null : "traffic")}><h3>{t("本月流量")}</h3>
-              <div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b> <span className="plain">/ {fmtNum(totalQuota)} G{totalUsedPct != null ? ` (${totalUsedPct.toFixed(2)}%)` : ""}</span></div>
+            <div className={`card dash-yellow${selectedDash === "traffic" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "traffic" ? null : "traffic")}><h3>{t("本月流量")}</h3>
+              <div className="big" style={{ marginTop: 20 }}><b>{fmtGb(status?.total_used_gb ?? 0)}</b> <span className="plain">/ {fmtNum(totalQuota)} G{totalUsedPct != null ? ` (${totalUsedPct.toFixed(2)}%)` : ""}</span></div>
             </div>
-            <div className={`card dash-red${selectedDash === "cost" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "cost" ? null : "cost")}>
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}><h3>{t("当前费用")}</h3>
-              <div className="big">{costConverted ? `${costConverted.total.toFixed(2)} ${costConverted.cur}` : (Object.entries((status?.total_cost as Any) || {}).map(([c, v]) => `${fmtCost(v)} ${c}`).join(" / ") || "—")}</div>
-              </div>
-              {costAsOf ? <div style={{ textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{costAsOf}</span></div> : null}
+            <div className={`card dash-red${selectedDash === "cost" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "cost" ? null : "cost")}><h3>{t("当前费用")}</h3>
+              <div className="big" style={{ marginTop: 20 }}>{costConverted ? `${costConverted.total.toFixed(2)} ${costConverted.cur}` : (Object.entries((status?.total_cost as Any) || {}).map(([c, v]) => `${fmtCost(v)} ${c}`).join(" / ") || "—")}</div>
+              {costAsOf ? <div style={{ marginTop: "auto", paddingTop: 8, textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{t("截至 {date}", { date: costAsOf })}</span></div> : null}
             </div>
           </div>
           <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -2790,6 +2718,14 @@ export default function App() {
                         <span key={m} className="pill blue" style={{ marginLeft: 4 }}>{m}</span>
                       ))}{a.evicted ? <span className="pill gray" style={{ marginLeft: 6 }}>{t("已跳出")}</span> : null}{a.stop_reason_label ? <span className="pill gray" style={{ marginLeft: 6 }}>{a.stop_reason_label as string}</span> : null}</div>
                     </div>
+                    {a.threshold_override_active ? (
+                      <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(217,119,6,0.12)", border: "1px solid rgba(217,119,6,0.35)", fontSize: 13 }}>{t("阀值动作：仅踢出ddns（至本月底流量重置后恢复系统动作）")}</div>
+                    ) : (a.evicted && (a.instance_status === "Running" || a.instance_status === "Starting") && (a.exclusion_action_effective === "stop" || a.exclusion_action_effective === "stop_charging") ? (
+                      <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(217,119,6,0.12)", border: "1px solid rgba(217,119,6,0.35)", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>{t("已超保护阈值，下一轮调度将停机")}</span>
+                        <button className="btn" disabled={!!acting[a.id]} onClick={(e) => { e.stopPropagation(); changeThresholdAction(a); }}>{t("更改阀值动作")}</button>
+                      </div>
+                    ) : null)}
                     <div className="server-card-body">
                       <div className="stats">
                         <div className="stat stat-detail"><span>{t("实例")}</span><b><IdView a={a} copy={false} idChars={4} /></b></div>
@@ -2984,7 +2920,7 @@ export default function App() {
       {tab === "groups" && (
         <>
           {groups.map((g) => (
-            <GroupCard key={`${g.id}-${g.name}-${g.switch_mode ?? "follow"}-${g.interval_hours}-${g.custom_interval_minutes}-${g.interval_start_time}-${g.switch_diff_pct}-${g.switch_diff_gb}-${g.exclusion_action ?? ""}-${g.recovery_action ?? ""}`}
+            <GroupCard key={`${g.id}-${g.name}-${g.switch_mode ?? "follow"}-${g.interval_hours}-${g.custom_interval_minutes}-${g.interval_start_time}-${g.switch_diff_pct}-${g.switch_diff_gb}-${g.exclusion_action ?? ""}-${g.recovery_action ?? ""}-${g.idle_action ?? ""}`}
               g={g} settings={settings} accounts={accounts} domains={domains} dotEl={dotEl} run={run} setMsg={setMsg}
               showSettings={!!openGroupSettings[g.id as number]}
               onToggleSettings={() => setOpenGroupSettings((m) => ({ ...m, [g.id as number]: !m[g.id as number] }))}
@@ -3150,6 +3086,14 @@ export default function App() {
                 { value: "keep_stopped", label: t("恢复入池但保持停机"), title: t("流量恢复后重新加入轮巡，但保持停机") },
               ]} onChange={(v) => { setSRecovery(v); saveParamSettings({ threshold_recovery_action: v }); }} />
             </div>
+            <div style={{ marginTop: 12, paddingLeft: "2em" }}>
+              <label className="lbl">{t("闲时动作")}</label>
+              <Seg value={sIdle} options={[
+                { value: "none", label: t("不处理"), title: t("不处理：未在服务的实例保持运行（现有行为）") },
+                { value: "stop", label: t("停机"), title: t("未在服务的实例闲时停机，切换前提前拉起") },
+                { value: "stop_charging", label: t("节省停机"), title: t("未在服务的实例闲时节省停机，切换前提前拉起") },
+              ]} onChange={(v) => { setSIdle(v); saveParamSettings({ idle_action: v }); }} />
+            </div>
             <div style={{ marginTop: 12 }}>
               <label className="req" style={{ fontSize: 16 }}>{t("API 刷新时间 *（分钟）")}</label>
               <div style={{ paddingLeft: "2em" }}><Seg value={sRefresh} options={[
@@ -3263,7 +3207,7 @@ export default function App() {
           ))}
         </div>
       )}
-      <SiteFooter version={authState === "authed" ? releaseTag(upd?.current_version) || undefined : undefined} />
+      <SiteFooter version={authState === "authed" ? (upd?.current_version ? shortVersion(upd.current_version) : "v1.0.0") : undefined} />
       {loginModalOpen && (
         <div className="modal-overlay" onClick={() => setLoginModalOpen(false)}>
           <div ref={loginModalRef} className="modal modal-wd" style={loginPos ? { position: "fixed", left: loginPos.left, top: loginPos.top, width: "min(420px, calc(100vw - 32px))", margin: 0 } : { width: "min(420px, calc(100vw - 32px))", margin: 0 }} onClick={(e) => e.stopPropagation()}>
