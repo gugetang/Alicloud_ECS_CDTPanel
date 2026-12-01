@@ -65,13 +65,13 @@ def test_create_group_id_backfills_deleted(tmpdb):
 
 def test_delete_group_clears_group_flags(tmpdb):
     tmpdb.create_group({"name": "B"})  # id=2
-    for key in ("night_done:2", "fixed_done:2", "last_time_switch:2"):
+    for key in ("fixed_done:2", "last_time_switch:2"):
         tmpdb.set_flag(key, "2026-11-25")
-    tmpdb.set_flag("night_done:1", "2026-11-25")  # 别的组的不动
+    tmpdb.set_flag("fixed_done:1", "2026-11-25")  # 别的组的不动
     tmpdb.delete_group(2)
-    for key in ("night_done:2", "fixed_done:2", "last_time_switch:2"):
+    for key in ("fixed_done:2", "last_time_switch:2"):
         assert tmpdb.get_flag(key) == ""
-    assert tmpdb.get_flag("night_done:1") == "2026-11-25"
+    assert tmpdb.get_flag("fixed_done:1") == "2026-11-25"
 
 
 def _client():

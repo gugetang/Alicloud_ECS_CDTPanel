@@ -66,23 +66,9 @@ def test_traffic_diff_switch_and_no_switch_below_diff():
     assert not [a for a in plan2.actions if a.kind == "dns"]
 
 
-def test_night_optimize_once_per_night():
-    cfg = Config()
-    night = dt.datetime(2026, 11, 22, 1, 30, tzinfo=TZ)
-    # 差值仅 2.5%，白天不切；夜间第一次切；同一晚第二次不切
-    plan = plan_reconcile([acc(1, 50), acc(2, 45)],
-                          [dom(1, current=1, ip="203.0.113.1")], cfg, night)
-    assert any(a.kind == "dns" and a.reason == "night_optimize" for a in plan.actions)
-    assert plan.night_done_date == "2026-11-22"
-    plan2 = plan_reconcile([acc(1, 50), acc(2, 45)],
-                           [dom(1, current=1, ip="203.0.113.1")], cfg, night,
-                           night_done_dates={"2026-11-22"})
-    assert not [a for a in plan2.actions if a.kind == "dns"]
-
 
 def test_fixed_time_switch():
-    # 关闭夜间优化，避免 02:00 落在夜间窗口内干扰固定时刻的断言
-    cfg = Config(fixed_switch_time="03:00", night_optimize_enabled=False)
+    cfg = Config(fixed_switch_time="03:00")
     early = dt.datetime(2026, 11, 22, 2, 0, tzinfo=TZ)
     late = dt.datetime(2026, 11, 22, 3, 30, tzinfo=TZ)
     p1 = plan_reconcile([acc(1, 50), acc(2, 45)],
@@ -310,8 +296,7 @@ def test_execute_plan_dry_run_failed_is_empty():
 # ---------------------------------------------------------------------------
 
 def test_interval_switch_2h_only_when_due():
-    cfg = Config(time_switch_mode="interval", interval_hours=2,
-                 night_optimize_enabled=False)
+    cfg = Config(time_switch_mode="interval", interval_hours=2)
     base = dt.datetime(2026, 11, 22, 12, 0, tzinfo=TZ)
     accts = [acc(1, 50), acc(2, 45)]
     d = [dom(1, current=1, ip="203.0.113.1")]
@@ -332,8 +317,7 @@ def test_interval_switch_2h_only_when_due():
 
 
 def test_interval_first_check_sets_anchor_without_switching():
-    cfg = Config(time_switch_mode="interval", interval_hours=2,
-                 night_optimize_enabled=False)
+    cfg = Config(time_switch_mode="interval", interval_hours=2)
     now = dt.datetime(2026, 11, 22, 12, 30, tzinfo=TZ)  # 不在整点边界
     p = plan_reconcile([acc(1, 50), acc(2, 45)],
                        [dom(1, current=1, ip="203.0.113.1")], cfg, now,
@@ -345,8 +329,7 @@ def test_interval_first_check_sets_anchor_without_switching():
 
 
 def test_interval_clock_alignment_6h():
-    cfg = Config(time_switch_mode="interval", interval_hours=6,
-                 night_optimize_enabled=False)
+    cfg = Config(time_switch_mode="interval", interval_hours=6)
     # 无锚点且正好 06:00（00/06/12/18 边界）：到点切
     now = dt.datetime(2026, 11, 22, 6, 0, tzinfo=TZ)
     p = plan_reconcile([acc(1, 50), acc(2, 45)],
@@ -356,8 +339,7 @@ def test_interval_clock_alignment_6h():
 
 
 def test_fixed_time_mode_once_per_day():
-    cfg = Config(time_switch_mode="fixed_time", fixed_switch_time="03:00",
-                 night_optimize_enabled=False)
+    cfg = Config(time_switch_mode="fixed_time", fixed_switch_time="03:00")
     late = dt.datetime(2026, 11, 22, 3, 30, tzinfo=TZ)
     p = plan_reconcile([acc(1, 50), acc(2, 45)],
                        [dom(1, current=1, ip="203.0.113.1")], cfg, late)
@@ -372,7 +354,7 @@ def test_fixed_time_mode_once_per_day():
 def test_interval_start_time_anchors_to_clock():
     # 开始时间 00:00:00、间隔 2 小时：切换时刻 = 00:00/02:00/04:00…
     cfg = Config(time_switch_mode="interval", interval_hours=2,
-                 interval_start_time="00:00:00", night_optimize_enabled=False)
+                 interval_start_time="00:00:00")
     accts = [acc(1, 50), acc(2, 45)]
     d = [dom(1, current=1, ip="203.0.113.1")]
     # 无锚点且正好 02:00（切换时刻）：到点切
@@ -396,8 +378,7 @@ def test_interval_start_time_anchors_to_clock():
 def test_interval_start_time_custom_minutes():
     # 开始时间 08:00:00、自定义 90 分钟：切换时刻 = 08:00/09:30/11:00…
     cfg = Config(time_switch_mode="interval", interval_hours=0,
-                 custom_interval_minutes=90, interval_start_time="08:00:00",
-                 night_optimize_enabled=False)
+                 custom_interval_minutes=90, interval_start_time="08:00:00")
     accts = [acc(1, 50), acc(2, 45)]
     d = [dom(1, current=1, ip="203.0.113.1")]
     now = dt.datetime(2026, 11, 22, 9, 30, tzinfo=TZ)
@@ -412,7 +393,7 @@ def test_interval_start_time_custom_minutes():
 def test_interval_start_time_invalid_falls_back():
     # 非法开始时间：当作没设，走旧的整点对齐逻辑（6h=00/06/12/18）
     cfg = Config(time_switch_mode="interval", interval_hours=6,
-                 interval_start_time="99:99", night_optimize_enabled=False)
+                 interval_start_time="99:99")
     now = dt.datetime(2026, 11, 22, 6, 0, tzinfo=TZ)
     p = plan_reconcile([acc(1, 50), acc(2, 45)],
                        [dom(1, current=1, ip="203.0.113.1")], cfg, now,
@@ -452,7 +433,7 @@ def test_group_interval_start_time_override():
     # 分组开始时间覆盖全局：全局 00:00:00，分组 08:00:00、间隔 2 小时，
     # 08:00 到点切、07:00 不切（开始时间是锚点相位：切换时刻=08:00+k*2h）
     from app.engine import GroupView
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     g = GroupView(id=1, name="G", switch_mode="time", interval_hours=2,
                   interval_start_time="08:00:00")
     accts = [acc(1, 50), acc(2, 45)]
@@ -467,7 +448,7 @@ def test_group_interval_start_time_override():
 
 def test_interval_custom_minutes():
     cfg = Config(time_switch_mode="interval", interval_hours=0,
-                 custom_interval_minutes=90, night_optimize_enabled=False)
+                 custom_interval_minutes=90)
     base = dt.datetime(2026, 11, 22, 12, 0, tzinfo=TZ)
     accts = [acc(1, 50), acc(2, 45)]
     d = [dom(1, current=1, ip="203.0.113.1")]
@@ -565,7 +546,7 @@ def test_account_in_multiple_groups_scheduled_in_each():
     a2.group_ids = [1]
     a3 = acc(3, 80)
     a3.group_ids = [2]
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     d1 = dom(1)
     d1.group_id = 1
     d2 = dom(2)
@@ -585,7 +566,7 @@ def test_no_serving_instance_assigns_most_remaining_traffic():
     # 差值阈值只阻止“从正在服务的实例切走”。
     from app.engine import GroupView
     g = GroupView(id=1, name="Premium", switch_mode="load_balance")
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     # acc() 的第二个参数是已用 GB（quota 200）：9.48 GiB=4.74%，23.68 GiB=11.84%
     a1 = acc(1, 9.48)    # 剩余最多
     a2 = acc(2, 23.68)   # 差值 7.1% < 10%
@@ -625,7 +606,7 @@ def test_unbound_domain_not_scheduled():
     # 未绑定域名（group_id NULL）不参与任何分组的调度
     from app.engine import GroupView
     g = GroupView(id=1, name="A", switch_mode="load_balance")
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     a1 = acc(1, 10)
     a1.group_id = 1
     a1.group_ids = [1]
@@ -643,7 +624,7 @@ def test_paused_group_points_domain_to_zero():
     # 停止的分组：域名指向 0.0.0.0，不分配实例；恢复后正常分配
     from app.engine import GroupView
     g = GroupView(id=1, name="A", switch_mode="load_balance", paused=True)
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     a1 = acc(1, 10)
     a1.group_id = 1
     a1.group_ids = [1]

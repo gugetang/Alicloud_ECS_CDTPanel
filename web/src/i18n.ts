@@ -459,7 +459,7 @@ export const EN: Record<string, string> = {
   "未配置。填写后才能执行 DDNS 更新。": "Not configured. Fill it in before DDNS updates can run.",
   "未配置，填写 Cloudflare API Token": "Not configured; enter a Cloudflare API Token",
   "时区 *": "Timezone *",
-  "当前：{tz}。夜间窗口、固定时刻、间隔锚点、每日开关机、日报推送时间都按此时区执行；保存后立即生效，下次调度按新时区走，不用重启。容器 TZ 环境变量只作后备默认值。": "Current: {tz}. Night window, fixed time, interval anchors, daily power on/off, and daily report time all follow this timezone; changes take effect immediately and apply from the next schedule without a restart. The container TZ variable is only a fallback default.",
+  "当前：{tz}。固定时刻、间隔锚点、每日开关机、日报推送时间都按此时区执行；保存后立即生效，下次调度按新时区走，不用重启。容器 TZ 环境变量只作后备默认值。": "Current: {tz}. Fixed time, interval anchors, daily power on/off, and daily report time all follow this timezone; changes take effect immediately and apply from the next schedule without a restart. The container TZ variable is only a fallback default.",
   // 全局设置
   参数设置: "Parameters",
   "账户未配置覆盖值时，使用以下全局设置。": "Used as the global settings when an account has no override configured.",
