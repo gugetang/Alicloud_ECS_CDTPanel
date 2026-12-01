@@ -13,8 +13,8 @@ domains: 域名 + 优先级（priority 越小越先分配）+ 当前指向的账
 settings: key/value，见 settings.DEFAULT_SETTINGS。
   旧的全局 switch_mode 只作新建分组的默认模式与无分组 legacy 回退，
   分组账户的有效模式以 groups.switch_mode 为准。
-flags: 一次性状态（夜间已优化日期、固定时刻已切换日期、持续故障去重键；
-  分组路径用 night_done:<gid> / fixed_done:<gid> / last_time_switch:<gid>）。
+flags: 一次性状态（固定时刻已切换日期、持续故障去重键；
+  分组路径用 fixed_done:<gid> / last_time_switch:<gid>）。
 """
 from __future__ import annotations
 
@@ -74,9 +74,6 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
               custom_interval_minutes INTEGER,
               interval_start_time TEXT,
               fixed_switch_time TEXT,
-              night_window_start TEXT,
-              night_window_end TEXT,
-              night_optimize_enabled INTEGER,
               switch_diff_mode TEXT,
               switch_diff_gb REAL,
               switch_diff_pct REAL,
@@ -269,9 +266,6 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
                       custom_interval_minutes INTEGER,
                       interval_start_time TEXT,
                       fixed_switch_time TEXT,
-                      night_window_start TEXT,
-                      night_window_end TEXT,
-                      night_optimize_enabled INTEGER,
                       switch_diff_mode TEXT,
                       switch_diff_gb REAL,
                       switch_diff_pct REAL,
@@ -683,8 +677,7 @@ def create_group(data: dict) -> dict:
     now = int(time.time())
     cols = ["name", "switch_mode", "interval_hours", "custom_interval_minutes",
             "interval_start_time",
-            "fixed_switch_time", "night_window_start", "night_window_end",
-            "night_optimize_enabled", "switch_diff_mode", "switch_diff_gb",
+            "fixed_switch_time", "switch_diff_mode", "switch_diff_gb",
             "switch_diff_pct", "time_switch_mode",
             "exclusion_action", "recovery_action", "paused", "priority",
             "dynamic_interval_minutes"]
@@ -755,8 +748,7 @@ def update_group(gid: int, data: dict) -> dict | None:
     data = _norm_dynamic_interval(data)
     allowed = ["name", "switch_mode", "interval_hours", "custom_interval_minutes",
                "interval_start_time",
-               "fixed_switch_time", "night_window_start", "night_window_end",
-               "night_optimize_enabled", "switch_diff_mode", "switch_diff_gb",
+               "fixed_switch_time", "switch_diff_mode", "switch_diff_gb",
                "switch_diff_pct", "time_switch_mode",
                "exclusion_action", "recovery_action", "paused", "priority",
                "dynamic_interval_minutes"]
@@ -808,9 +800,9 @@ def delete_group(gid: int) -> None:
                 "ORDER BY group_id", (aid,)).fetchall()]
             conn.execute("UPDATE accounts SET group_id=? WHERE id=?",
                          (rest[0] if rest else None, aid))
-        # 删组同时清掉该组的调度旗标（night_done:<gid> 等），否则新建
-        # 分组补位拿到这个 id 时会继承旧组的“今晚已切过/上次切换时间”。
-        for key in (f"night_done:{gid}", f"fixed_done:{gid}",
+        # 删组同时清掉该组的调度旗标（fixed_done:<gid> 等），否则新建
+        # 分组补位拿到这个 id 时会继承旧组的“固定时刻已切过/上次切换时间”。
+        for key in (f"fixed_done:{gid}",
                     f"last_time_switch:{gid}"):
             conn.execute("DELETE FROM flags WHERE key=?", (key,))
         conn.execute("DELETE FROM groups WHERE id=?", (gid,))

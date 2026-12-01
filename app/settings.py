@@ -50,20 +50,18 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # 流量来源：cdt=CDT 接口（默认，现有行为）；nic=网卡实时（云监控）。
     # 两路流量每轮都读，切换后显示和判断立即跟着走，不用等数据。
     "traffic_source": "cdt",
-    "night_optimize_enabled": "1",
-    "night_window_start": "00:00",
-    "night_window_end": "04:00",
     "fixed_switch_time": "",              # 可选，如 "03:00"；为空表示不启用固定时刻切换
-    # 按时间切换模式："" = 自动（夜间开启时用夜间，固定时刻非空时也用固定）；
-    # off = 关闭一切按时间切换；night_only = 仅夜间；interval = 仅间隔；
-    # fixed_time = 仅固定时刻。注意：分组层 time 模式未显式设置时默认按
-    # interval 走（见 engine._group_config），因为分组界面只剩间隔周期这一项
+    # 按时间切换模式："" = 自动（固定时刻非空时用固定）；off = 关闭一切按时间
+    # 切换；interval = 仅间隔；fixed_time = 仅固定时刻。旧的 night_only
+    # （夜间优化已删除）读到时回退为 off。注意：分组层 time 模式未显式设置时
+    # 默认按 interval 走（见 engine._group_config），因为分组界面只剩间隔周期
+    # 这一项
     "time_switch_mode": "",
     # 间隔切换：1/2/3/4/6/12/24 小时；interval_hours=0 表示用自定义分钟数
     "interval_hours": "6",
     "custom_interval_minutes": "0",
     "fallback_address": "fallback.example.xyz",
-    # 时区（IANA）：夜间窗口、固定时刻、间隔锚点、每日开关机、日报推送时间
+    # 时区（IANA）：固定时刻、间隔锚点、每日开关机、日报推送时间
     # 都按此时区执行。默认取容器环境变量 TZ（compose 里 Asia/Shanghai），
     # UI 里改了以后以 UI 设置为准，不用重启。
     "timezone": TZ,

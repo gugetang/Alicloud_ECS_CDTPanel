@@ -37,8 +37,7 @@
    首次检查建锚点、本轮不切，重启后按持久化的锚点继续，不重复切。
 5. 定时轮巡（模式 time_switch_mode，""=自动），仅在 switch_mode 为
    time 或 both 时评估：
-   夜间窗口（默认 00:00–04:00）内每晚第一次有效检查，不论差值直接切到最低
-   账户，每晚仅一次；固定每日切换时刻（fixed_switch_time，如 "03:00"），
+   固定每日切换时刻（fixed_switch_time，如 "03:00"），
    当天仅一次；间隔切换（interval）按上次切换锚点每 N 小时切一次，
    N 可选 1/2/3/4/6/12/24 小时或自定义分钟数，整点对齐（1h=每小时，
    6h=00/06/12/18），重启后按持久化的锚点继续，不重复切。
@@ -71,9 +70,6 @@ class GroupView:
     custom_interval_minutes: int | None = None
     interval_start_time: str | None = None  # "HH:MM:SS"，空=继承全局（默认 00:00:00）
     fixed_switch_time: str | None = None
-    night_window_start: str | None = None
-    night_window_end: str | None = None
-    night_optimize_enabled: bool | None = None
     switch_diff_mode: str | None = None
     switch_diff_gb: float | None = None
     switch_diff_pct: float | None = None
@@ -160,11 +156,8 @@ class Config:
     switch_diff_gb: float = 10.0
     exclusion_action: str = "none"        # none | stop | stop_charging
     check_interval_minutes: int = 60
-    night_optimize_enabled: bool = True
-    night_window_start: str = "00:00"
-    night_window_end: str = "04:00"
     fixed_switch_time: str = ""           # "" = 不启用
-    # ""=自动（夜间+固定时刻都可用）；off/night_only/interval/fixed_time=显式模式
+    # ""=自动（固定时刻可用）；off/interval/fixed_time=显式模式
     time_switch_mode: str = ""
     interval_hours: int = 6               # 1/2/3/4/6/12/24；0=用自定义分钟数
     custom_interval_minutes: int = 0
@@ -198,11 +191,9 @@ class Config:
             # 读新字段，旧库无新字段时回退旧字段。
             check_interval_minutes=int(f("api_refresh_minutes",
                                          f("check_interval_minutes", 60))),
-            night_optimize_enabled=(s.get("night_optimize_enabled", "1") == "1"),
-            night_window_start=(s.get("night_window_start") or "00:00").strip(),
-            night_window_end=(s.get("night_window_end") or "04:00").strip(),
             fixed_switch_time=(s.get("fixed_switch_time") or "").strip(),
-            time_switch_mode=(s.get("time_switch_mode") or "").strip(),
+            time_switch_mode=_norm_time_switch_mode(
+                (s.get("time_switch_mode") or "").strip()),
             interval_hours=int(f("interval_hours", 6)),
             custom_interval_minutes=int(f("custom_interval_minutes", 0)),
             interval_start_time=(s.get("interval_start_time") or "00:00:00").strip() or "00:00:00",
@@ -234,7 +225,6 @@ class Plan:
     evicted_account_ids: list[int] = field(default_factory=list)
     fallback_domain_ids: list[int] = field(default_factory=list)
     paused_domain_ids: list[int] = field(default_factory=list)  # 已停止分组的域名：DNS 指向 0.0.0.0
-    night_done_date: str = ""   # 本轮触发夜间优化的日期（YYYY-MM-DD），否则 ""
     fixed_done_date: str = ""
     time_switch_at: dt.datetime | None = None  # 本轮触发间隔切换的时刻（需持久化为锚点）
     interval_anchor_at: dt.datetime | None = None  # 本轮新建的间隔锚点（首次检查未到点时）
@@ -243,7 +233,6 @@ class Plan:
     # 为 manual（手动停机）或 threshold（阈值停机）；调度器据此记日志事件。
     keepalive_skipped: list[tuple[int, str]] = field(default_factory=list)
     # 按组输出（分组路径用；legacy 路径为空，由标量字段承载）
-    night_done_by_group: dict[int, str] = field(default_factory=dict)
     fixed_done_by_group: dict[int, str] = field(default_factory=dict)
     time_switch_by_group: dict[int, dt.datetime] = field(default_factory=dict)
     interval_anchor_by_group: dict[int, dt.datetime] = field(default_factory=dict)
@@ -263,18 +252,6 @@ def usage_rate(used_gb: float | None, quota_gb: float) -> float | None:
 def _parse_hhmm(value: str) -> tuple[int, int]:
     h, m = (value or "00:00").split(":")
     return int(h), int(m)
-
-
-def in_night_window(now: dt.datetime, start: str, end: str) -> bool:
-    sh, sm = _parse_hhmm(start)
-    eh, em = _parse_hhmm(end)
-    t = (now.hour, now.minute)
-    s, e = (sh, sm), (eh, em)
-    if s == e:
-        return False
-    if s < e:
-        return s <= t < e
-    return t >= s or t < e  # 跨午夜
 
 
 def _eff_protection(a: AccountView, cfg: Config) -> float:
@@ -301,7 +278,8 @@ def _group_config(group: GroupView | None, cfg: Config) -> Config:
     路径，both 仍合法）。time 模式的分组未显式设置
     time_switch_mode 时默认按 interval 走——分组界面只剩间隔周期这一项，
     间隔就是分组定时轮巡的机制；否则默认 auto 下间隔永不触发，间隔周期
-    形同虚设。显式设置过的（auto/night_only/fixed_time/off）不受影响。"""
+    形同虚设。显式设置过的（auto/fixed_time/off）不受影响。旧的
+    night_only（夜间优化已删除）回退为 off，不静默改成 interval/fixed_time。"""
     if group is None:
         return cfg
     import dataclasses
@@ -315,12 +293,6 @@ def _group_config(group: GroupView | None, cfg: Config) -> Config:
         g.interval_start_time = group.interval_start_time
     if group.fixed_switch_time is not None:
         g.fixed_switch_time = group.fixed_switch_time
-    if group.night_window_start is not None:
-        g.night_window_start = group.night_window_start
-    if group.night_window_end is not None:
-        g.night_window_end = group.night_window_end
-    if group.night_optimize_enabled is not None:
-        g.night_optimize_enabled = group.night_optimize_enabled
     if group.switch_diff_mode is not None:
         g.switch_diff_mode = group.switch_diff_mode
     if group.switch_diff_gb is not None:
@@ -328,7 +300,7 @@ def _group_config(group: GroupView | None, cfg: Config) -> Config:
     if group.switch_diff_pct is not None:
         g.switch_diff_pct = group.switch_diff_pct
     if group.time_switch_mode is not None:
-        g.time_switch_mode = group.time_switch_mode
+        g.time_switch_mode = _norm_time_switch_mode(group.time_switch_mode)
     elif g.switch_mode == "time":
         # 按有效模式判断（跟随系统且全局是 time 时同样默认 interval）
         g.time_switch_mode = "interval"
@@ -428,6 +400,15 @@ def _norm_exclusion(value: str | None) -> str:
     if v == "evict_ddns":
         return "none"
     return v if v in ("none", "stop", "stop_charging") else "none"
+
+
+def _norm_time_switch_mode(value: str | None) -> str:
+    """按时间切换模式归一化：夜间优化已删除，旧的 night_only 回退为 off
+    （关闭一切按时间切换），不静默改成 interval/fixed_time。"""
+    v = (value or "").strip().lower()
+    if v == "night_only":
+        return "off"
+    return v if v in ("", "auto", "off", "interval", "fixed_time") else v
 
 
 def _eff_exclusion(a: AccountView, cfg: Config) -> str:
@@ -570,7 +551,6 @@ def _account_in_group(a: AccountView, gid: int) -> bool:
 
 def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                  cfg: Config, now: dt.datetime,
-                 night_done_dates: set[str] | None = None,
                  fixed_done_dates: set[str] | None = None,
                  last_time_switch_at: dt.datetime | None = None,
                  grouped: bool = False,
@@ -585,7 +565,6 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
     用于恢复滞后判断。
     force_dynamic：成员变更触发的立即对比——动态模式本轮视同间隔到点，
     直接按剩余流量选最优成员，不等下一个动态间隔。"""
-    night_done_dates = night_done_dates or set()
     fixed_done_dates = fixed_done_dates or set()
     previously_evicted_ids = previously_evicted_ids or set()
     today = now.strftime("%Y-%m-%d")
@@ -616,11 +595,6 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
     diff_enabled = cfg.switch_mode in ("load_balance", "both")
     dynamic_enabled = cfg.switch_mode == "dynamic"
     mode = (cfg.time_switch_mode or "").strip().lower() or "auto"
-    night_active = (time_enabled
-                    and mode in ("auto", "night_only")
-                    and cfg.night_optimize_enabled
-                    and in_night_window(now, cfg.night_window_start, cfg.night_window_end)
-                    and today not in night_done_dates)
     fixed_due = False
     if time_enabled and mode in ("auto", "fixed_time") and cfg.fixed_switch_time:
         fh, fm = _parse_hhmm(cfg.fixed_switch_time)
@@ -656,7 +630,6 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
     else:
         assignments = assign_domains(domains, accounts, cfg, now,
                                      exclude_ids=evicted_ids)
-    night_triggered = False
     fixed_triggered = False
     interval_triggered = False
     dynamic_triggered = False
@@ -728,7 +701,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
             continue
 
         # --- 需要切换：定原因 ---
-        # 优先级：阈值踢出 > 每日窗口出窗 > 无人服务（首次分配） > 夜间 > 固定时刻 > 间隔 > 流量差值
+        # 优先级：阈值踢出 > 每日窗口出窗 > 无人服务（首次分配） > 固定时刻 > 间隔 > 流量差值
         # 无人服务 = 当前实例不是池内 Running 实例（无指向、流量未知、已停机、
         # 未参与 DDNS、已踢出等）：域名实际上没人服务、池里都在排队时，直接分给
         # 池内剩余流量最多的（用量最低的），不受差值阈值限制——差值阈值只用来
@@ -740,13 +713,10 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
             reason = "threshold_eviction"
         elif current is not None and not is_in_daily_window(current, now):
             # 当前账户已出每日开机窗口：域名切走（切到窗口内账户或备用地址），
-            # 不等夜间/差值触发；目标停机时先保活拉起（见下方）。
+            # 不等差值触发；目标停机时先保活拉起（见下方）。
             reason = "daily_window"
         elif not serving:
             reason = "initial_assign"
-        elif night_active:
-            reason = "night_optimize"
-            night_triggered = True
         elif fixed_due:
             reason = "fixed_time"
             fixed_triggered = True
@@ -816,7 +786,7 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                  _group_change_body(group_name, current.name, target.name,
                                     "threshold_eviction", cfg.switch_mode)))
             _maybe_stop_evicted(plan, current, cfg, stopped_ids, d)
-        elif reason in ("traffic_diff", "traffic_diff_gb", "night_optimize",
+        elif reason in ("traffic_diff", "traffic_diff_gb",
                         "fixed_time", "interval_switch", "dynamic_switch",
                         "daily_window"):
             if reason == "daily_window":
@@ -870,8 +840,6 @@ def _plan_single(accounts: list[AccountView], domains: list[DomainView],
                                    reason="keepalive",
                                    detail=f"{a.name} 已停机，保活拉起"))
 
-    if night_triggered:
-        plan.night_done_date = today
     if fixed_triggered:
         plan.fixed_done_date = today
     if interval_triggered or dynamic_triggered:
@@ -891,11 +859,9 @@ def _lookup(mapping, gid, default):
 
 def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
                    cfg: Config, now: dt.datetime,
-                   night_done_dates: set[str] | None = None,
                    fixed_done_dates: set[str] | None = None,
                    last_time_switch_at: dt.datetime | None = None,
                    groups: list[GroupView] | None = None,
-                   night_done_by_group: dict[int, set[str]] | None = None,
                    fixed_done_by_group: dict[int, set[str]] | None = None,
                    last_switch_by_group: dict[int, dt.datetime | None] | None = None,
                    previously_evicted_ids: set[int] | None = None,
@@ -906,7 +872,7 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
       多域名循环分配保留，旗标用标量参数。
     groups 给出：按组独立调度。每组只用自己的模式（time、load_balance 或
     dynamic，
-      无 both），旗标按组命名空间（调用方用 night_done_by_group 等传入，
+      无 both），旗标按组命名空间（调用方用 fixed_done_by_group 等传入，
       也可用旧的 set/标量参数——此时各组共用同一份 legacy 旗标，仅用于
       兼容测试）。group_id 为 None 的账户/域名归默认分组（id=1）。
     previously_evicted_ids：上一轮已踢出的账户 id（调度器经 flags 传入），
@@ -915,7 +881,7 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
     阈值踢出/保活/首次分配/备用地址在各组、各模式下都生效。"""
     if groups is None:
         return _plan_single(accounts, domains, cfg, now,
-                            night_done_dates, fixed_done_dates,
+                            fixed_done_dates,
                             last_time_switch_at, grouped=False,
                             previously_evicted_ids=previously_evicted_ids,
                             group_name="默认分组",
@@ -943,13 +909,11 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
                                                      account_id=None, target_ip="0.0.0.0",
                                                      reason="group_paused"))
             continue
-        nd = _lookup(night_done_by_group if night_done_by_group is not None
-                     else night_done_dates, gid, set())
         fd = _lookup(fixed_done_by_group if fixed_done_by_group is not None
                      else fixed_done_dates, gid, set())
         anchor = _lookup(last_switch_by_group if last_switch_by_group is not None
                          else last_time_switch_at, gid, None)
-        sub = _plan_single(gaccs, gdoms, gcfg, now, nd, fd, anchor, grouped=True,
+        sub = _plan_single(gaccs, gdoms, gcfg, now, fd, anchor, grouped=True,
                            previously_evicted_ids=previously_evicted_ids,
                            group_name=group.name,
                            force_dynamic=force_dynamic)
@@ -958,9 +922,6 @@ def plan_reconcile(accounts: list[AccountView], domains: list[DomainView],
         merged.notifications.extend(sub.notifications)
         merged.evicted_account_ids.extend(sub.evicted_account_ids)
         merged.fallback_domain_ids.extend(sub.fallback_domain_ids)
-        if sub.night_done_date:
-            merged.night_done_by_group[gid] = sub.night_done_date
-            merged.night_done_date = sub.night_done_date
         if sub.fixed_done_date:
             merged.fixed_done_by_group[gid] = sub.fixed_done_date
             merged.fixed_done_date = sub.fixed_done_date
@@ -1030,7 +991,6 @@ SWITCH_MODE_LABELS = {
 SWITCH_RULE_LABELS = {
     "traffic_diff": "流量差值",
     "traffic_diff_gb": "流量差值",
-    "night_optimize": "夜间优化",
     "fixed_time": "固定时刻",
     "interval_switch": "间隔切换",
     "dynamic_switch": "动态切换",
