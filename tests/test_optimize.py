@@ -17,11 +17,10 @@ def tmpdb(tmp_path):
 
 
 def test_get_flags_batch(tmpdb):
-    tmpdb.set_flag("night_done:1", "2026-11-22")
     tmpdb.set_flag("fixed_done:1", "2026-11-22")
     tmpdb.set_flag("other", "x")
-    got = tmpdb.get_flags(["night_done:1", "fixed_done:1", "missing"])
-    assert got == {"night_done:1": "2026-11-22", "fixed_done:1": "2026-11-22"}
+    got = tmpdb.get_flags(["fixed_done:1", "missing"])
+    assert got == {"fixed_done:1": "2026-11-22"}
     assert tmpdb.get_flags([]) == {}
 
 
@@ -29,7 +28,7 @@ def test_list_evicted_account_ids(tmpdb):
     tmpdb.set_flag("evicted:2", "2026-11-22T10:00:00")
     tmpdb.set_flag("evicted:5", "2026-11-22T10:00:00")
     tmpdb.set_flag("evicted:notanid", "x")
-    tmpdb.set_flag("night_done:1", "2026-11-22")
+    tmpdb.set_flag("fixed_done:1", "2026-11-22")
     assert tmpdb.list_evicted_account_ids() == {2, 5}
 
 
@@ -665,7 +664,7 @@ def test_dynamic_switches_to_most_remaining_at_interval():
     import datetime as dt
     from app.engine import Config, plan_reconcile
     now = _dyn_noon()
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     accts = [_dyn_acc(1, 100), _dyn_acc(2, 20)]  # A1 用 50%，A2 用 10%
     d = [_dyn_dom(1, current=1)]
     # 锚点 31 分钟前：已超过 30 分钟间隔，应切到 A2
@@ -681,7 +680,7 @@ def test_dynamic_no_switch_before_interval():
     import datetime as dt
     from app.engine import Config, plan_reconcile
     now = _dyn_noon()
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     accts = [_dyn_acc(1, 100), _dyn_acc(2, 20)]
     d = [_dyn_dom(1, current=1)]
     # 锚点 10 分钟前：未到 30 分钟间隔，不切
@@ -695,7 +694,7 @@ def test_dynamic_custom_interval_60():
     import datetime as dt
     from app.engine import Config, plan_reconcile
     now = _dyn_noon()
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     accts = [_dyn_acc(1, 100), _dyn_acc(2, 20)]
     d = [_dyn_dom(1, current=1)]
     p1 = plan_reconcile(accts, d, cfg, now, groups=[_dyn_group(60)],
@@ -735,9 +734,6 @@ def test_dynamic_mode_migration_recreates_old_groups_table(tmp_path):
       custom_interval_minutes INTEGER,
       interval_start_time TEXT,
       fixed_switch_time TEXT,
-      night_window_start TEXT,
-      night_window_end TEXT,
-      night_optimize_enabled INTEGER,
       switch_diff_mode TEXT,
       switch_diff_gb REAL,
       switch_diff_pct REAL,

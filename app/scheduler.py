@@ -144,10 +144,6 @@ def _to_group_views(groups: list[dict]) -> list[engine.GroupView]:
         custom_interval_minutes=g.get("custom_interval_minutes"),
         interval_start_time=g.get("interval_start_time"),
         fixed_switch_time=g.get("fixed_switch_time"),
-        night_window_start=g.get("night_window_start"),
-        night_window_end=g.get("night_window_end"),
-        night_optimize_enabled=(None if g.get("night_optimize_enabled") is None
-                                else bool(g.get("night_optimize_enabled"))),
         switch_diff_mode=g.get("switch_diff_mode"),
         switch_diff_gb=g.get("switch_diff_gb"),
         switch_diff_pct=g.get("switch_diff_pct"),
@@ -603,15 +599,12 @@ def run_once(dry_run: bool = False, refresh: bool = True,
     domains = db.list_domains()
     cfg_obj = engine.Config.from_settings(settings)
     groups = _to_group_views(db.list_groups())
-    # 旗标按组命名空间：night_done:<gid> / fixed_done:<gid> /
-    # last_time_switch:<gid>；无分组 legacy 路径仍用旧的无后缀键。
-    # 批量一次查齐（3×分组数 次 get_flag → 1 次查询）。
-    _flag_keys = ([f"night_done:{g.id}" for g in groups]
-                  + [f"fixed_done:{g.id}" for g in groups]
+    # 旗标按组命名空间：fixed_done:<gid> / last_time_switch:<gid>；
+    # 无分组 legacy 路径仍用旧的无后缀键。
+    # 批量一次查齐（2×分组数 次 get_flag → 1 次查询）。
+    _flag_keys = ([f"fixed_done:{g.id}" for g in groups]
                   + [f"last_time_switch:{g.id}" for g in groups])
     _flags = db.get_flags(_flag_keys)
-    night_by_group = {g.id: set(filter(None, [_flags.get(f"night_done:{g.id}", "")]))
-                      for g in groups}
     fixed_by_group = {g.id: set(filter(None, [_flags.get(f"fixed_done:{g.id}", "")]))
                       for g in groups}
     anchor_by_group = {g.id: _flag_dt(_flags.get(f"last_time_switch:{g.id}", ""))
@@ -625,11 +618,9 @@ def run_once(dry_run: bool = False, refresh: bool = True,
     prev_evicted = db.list_evicted_account_ids() - recovered_ids
     plan = engine.plan_reconcile(_to_views(accounts, settings),
                                  _to_domain_views(domains), cfg_obj, now,
-                                 set(filter(None, [db.get_flag("night_done")])),
                                  set(filter(None, [db.get_flag("fixed_done")])),
                                  _flag_dt("last_time_switch_at"),
                                  groups=groups,
-                                 night_done_by_group=night_by_group,
                                  fixed_done_by_group=fixed_by_group,
                                  last_switch_by_group=anchor_by_group,
                                  previously_evicted_ids=prev_evicted,
@@ -754,8 +745,6 @@ def run_once(dry_run: bool = False, refresh: bool = True,
                 "current_ip": (acc or {}).get("public_ip") or d.get("current_ip") or ""})
     if plan.group_ids:
         # 分组路径：旗标按组命名空间持久化
-        for gid, date in plan.night_done_by_group.items():
-            db.set_flag(f"night_done:{gid}", date)
         for gid, date in plan.fixed_done_by_group.items():
             db.set_flag(f"fixed_done:{gid}", date)
         for gid, at in plan.time_switch_by_group.items():
@@ -766,8 +755,6 @@ def run_once(dry_run: bool = False, refresh: bool = True,
                 db.set_flag(f"last_time_switch:{gid}", at.isoformat())
     else:
         # legacy 无分组路径：沿用旧的无后缀键
-        if plan.night_done_date:
-            db.set_flag("night_done", plan.night_done_date)
         if plan.fixed_done_date:
             db.set_flag("fixed_done", plan.fixed_done_date)
         if plan.time_switch_at is not None:
@@ -1573,8 +1560,7 @@ def _refresh_idle_prestart_timers() -> None:
         groups = db.list_groups()
         cfg_obj = engine.Config.from_settings(settings)
         now = _now()
-        flag_keys = ([f"night_done:{g['id']}" for g in groups]
-                     + [f"fixed_done:{g['id']}" for g in groups]
+        flag_keys = ([f"fixed_done:{g['id']}" for g in groups]
                      + [f"last_time_switch:{g['id']}" for g in groups])
         flags = db.get_flags(flag_keys)
         wanted: dict[int, tuple[dt.datetime, str]] = {}
@@ -1598,9 +1584,8 @@ def _refresh_idle_prestart_timers() -> None:
             # 直接解析值。run_once 里同名调用（anchor_by_group）有同样
             # 问题，但那是既有行为（间隔切换靠开始时间回退），本 PR 不动。
             anchor = _parse_flag_dt(flags.get(f"last_time_switch:{gid}", ""), now)
-            night_done = set(filter(None, [flags.get(f"night_done:{gid}", "")]))
             fixed_done = set(filter(None, [flags.get(f"fixed_done:{gid}", "")]))
-            nxt = engine.next_switch_time(now, gcfg, anchor, night_done, fixed_done)
+            nxt = engine.next_switch_time(now, gcfg, anchor, fixed_done)
             if nxt is None:
                 continue
             fire_at = nxt - dt.timedelta(seconds=engine.IDLE_PRESTART_LEAD_SECONDS)

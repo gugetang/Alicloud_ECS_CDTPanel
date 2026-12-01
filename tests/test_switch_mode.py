@@ -1,6 +1,6 @@
 """顶层切换模式 switch_mode：time | load_balance | both（默认 both）。
 
-- time：只按时间切换（夜间/间隔/固定时刻），差值切换关闭。
+- time：只按时间切换（间隔/固定时刻），差值切换关闭。
 - load_balance：只按负载均衡（差值 %/GB），时间切换关闭。
 - both：两者都启用（旧行为）。
 阈值踢出/保活/首次分配/备用地址不受切换模式影响，三种模式都生效。
@@ -100,8 +100,7 @@ def test_four_ip_pool_eviction_none_no_stop():
 
 def test_time_mode_gb_gap_does_not_switch_until_interval_due():
     cfg = Config(switch_mode="time", switch_diff_mode="gb", switch_diff_gb=10,
-                 time_switch_mode="interval", interval_hours=2,
-                 night_optimize_enabled=False)
+                 time_switch_mode="interval", interval_hours=2)
     accts = [acc(1, 100), acc(2, 88)]  # 差 12 GB，GB 模式本应切
     d = [dom(1, current=1)]
     base = noon()
@@ -116,31 +115,15 @@ def test_time_mode_gb_gap_does_not_switch_until_interval_due():
                for a in p2.actions)
 
 
-def test_time_mode_night_still_works():
-    cfg = Config(switch_mode="time", night_optimize_enabled=True)
-    night = dt.datetime(2026, 11, 22, 1, 30, tzinfo=TZ)
-    plan = plan_reconcile([acc(1, 50), acc(2, 45)],
-                          [dom(1, current=1)], cfg, night)
-    assert any(a.kind == "dns" and a.reason == "night_optimize"
-               for a in plan.actions)
-
-
-# ---------------------------------------------------------------------------
-# switch_mode=load_balance：时间到点也不切，差值到点才切
-# ---------------------------------------------------------------------------
-
 def test_load_balance_mode_time_triggers_do_not_switch():
-    # 间隔到点 + 夜间窗口，小差值下都不切
+    # 间隔到点，小差值下都不切
     cfg = Config(switch_mode="load_balance", time_switch_mode="interval",
-                 interval_hours=2, night_optimize_enabled=True)
+                 interval_hours=2)
     accts = [acc(1, 50), acc(2, 45)]
     d = [dom(1, current=1)]
     p1 = plan_reconcile(accts, d, cfg, noon(),
                         last_time_switch_at=noon() - dt.timedelta(hours=2))
     assert not [a for a in p1.actions if a.kind == "dns"]
-    night = dt.datetime(2026, 11, 22, 1, 30, tzinfo=TZ)
-    p2 = plan_reconcile(accts, d, cfg, night)
-    assert not [a for a in p2.actions if a.kind == "dns"]
 
 
 def test_load_balance_mode_gb_gap_switches():
@@ -176,7 +159,7 @@ def test_load_balance_mode_percent_gap_switches():
 def test_both_mode_either_trigger_switches():
     # 间隔到点（小差值）切
     cfg = Config(switch_mode="both", time_switch_mode="interval",
-                 interval_hours=2, night_optimize_enabled=False)
+                 interval_hours=2)
     p1 = plan_reconcile([acc(1, 50), acc(2, 45)], [dom(1, current=1)],
                         cfg, noon(),
                         last_time_switch_at=noon() - dt.timedelta(hours=2))
@@ -184,7 +167,7 @@ def test_both_mode_either_trigger_switches():
                for a in p1.actions)
     # 差值到点（无时间触发）也切
     cfg2 = Config(switch_mode="both", switch_diff_mode="gb", switch_diff_gb=10,
-                  time_switch_mode="off", night_optimize_enabled=False)
+                  time_switch_mode="off")
     p2 = plan_reconcile([acc(1, 100), acc(2, 88)], [dom(1, current=1)],
                         cfg2, noon())
     assert any(a.kind == "dns" and a.reason == "traffic_diff_gb"
@@ -201,3 +184,34 @@ def test_threshold_eviction_applies_in_all_modes():
         assert plan.assignments == {1: 2}, mode
         assert any(a.kind == "dns" and a.reason == "threshold_eviction"
                    for a in plan.actions), mode
+
+
+# ---------------------------------------------------------------------------
+# 夜间优化已删除：旧的 night_only 回退为 off（关闭一切按时间切换）
+# ---------------------------------------------------------------------------
+
+def test_night_only_falls_back_to_off():
+    from app.engine import GroupView, _group_config
+    # 全局设置里的 night_only → off
+    cfg = Config.from_settings({"switch_mode": "time",
+                                "time_switch_mode": "night_only",
+                                "fixed_switch_time": "03:00",
+                                "interval_hours": 2})
+    assert cfg.time_switch_mode == "off"
+    # 分组里的 night_only → off：固定时刻、间隔到点都不切
+    g = GroupView(id=2, name="G", switch_mode="time",
+                  time_switch_mode="night_only")
+    gcfg = _group_config(g, Config(switch_mode="time",
+                                   fixed_switch_time="03:00",
+                                   interval_hours=2))
+    assert gcfg.time_switch_mode == "off"
+    night = dt.datetime(2026, 11, 22, 1, 30, tzinfo=TZ)
+    plan = plan_reconcile([acc(1, 50), acc(2, 45)],
+                          [dom(1, current=1)], gcfg, night,
+                          groups=[g])
+    assert not [a for a in plan.actions if a.kind == "dns"]
+    late = dt.datetime(2026, 11, 22, 3, 30, tzinfo=TZ)
+    plan2 = plan_reconcile([acc(1, 50), acc(2, 45)],
+                           [dom(1, current=1)], gcfg, late,
+                           groups=[g])
+    assert not [a for a in plan2.actions if a.kind == "dns"]

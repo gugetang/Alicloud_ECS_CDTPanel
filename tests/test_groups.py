@@ -57,7 +57,7 @@ GROUP_B_LB = GroupView(id=2, name="分组B", switch_mode="load_balance",
 # ---------------------------------------------------------------------------
 
 def test_group_a_time_gb_gap_no_switch_until_interval_due():
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     accts = [acc(1, 100), acc(2, 88), acc(3, 40), acc(4, 60)]  # 差 12 GB
     d = [dom(1, current=1)]
     base = noon()
@@ -72,7 +72,7 @@ def test_group_a_time_gb_gap_no_switch_until_interval_due():
 
 
 def test_group_a_four_ip_ip1_evicted_to_lowest():
-    cfg = Config(exclusion_action="stop_charging", night_optimize_enabled=False)
+    cfg = Config(exclusion_action="stop_charging")
     accounts = [acc(1, 192), acc(2, 20), acc(3, 40), acc(4, 60)]
     plan = plan_reconcile(accounts, [dom(1, current=1)], cfg, noon(),
                           groups=[GROUP_A_TIME])
@@ -93,15 +93,12 @@ def test_group_a_four_ip_ip1_evicted_to_lowest():
 # ---------------------------------------------------------------------------
 
 def test_group_b_load_balance_time_triggers_do_not_switch():
-    cfg = Config(night_optimize_enabled=True)
+    cfg = Config()
     accts = [acc(5, 50, gid=2), acc(6, 45, gid=2)]
     d = [dom(2, current=5, gid=2)]
     p1 = plan_reconcile(accts, d, cfg, noon(), groups=[GROUP_B_LB],
                         last_switch_by_group={2: noon() - dt.timedelta(hours=2)})
     assert not [a for a in p1.actions if a.kind == "dns"]
-    night = dt.datetime(2026, 11, 22, 1, 30, tzinfo=TZ)
-    p2 = plan_reconcile(accts, d, cfg, night, groups=[GROUP_B_LB])
-    assert not [a for a in p2.actions if a.kind == "dns"]
 
 
 def test_group_b_load_balance_gb_gap_switches():
@@ -122,7 +119,7 @@ def test_group_b_load_balance_gb_gap_switches():
 # ---------------------------------------------------------------------------
 
 def test_two_groups_independent_in_one_call():
-    cfg = Config(night_optimize_enabled=False)
+    cfg = Config()
     # A 组：IP2 88 GB 最低；B 组：IP6 88 GB 最低
     accounts = [acc(1, 100), acc(2, 88), acc(3, 120), acc(4, 130),
                 acc(5, 100, gid=2), acc(6, 88, gid=2)]
@@ -154,7 +151,7 @@ def test_group_mode_overrides_global_both():
 
 def test_legacy_no_group_still_honours_global_switch_mode():
     cfg = Config(switch_mode="time", time_switch_mode="interval",
-                 interval_hours=2, night_optimize_enabled=False)
+                 interval_hours=2)
     base = noon()
     p = plan_reconcile([acc(1, 50, gid=None), acc(2, 45, gid=None)],
                        [dom(1, current=1, gid=None)], cfg, base,
@@ -275,8 +272,7 @@ def test_group_switch_mode_follow_global(tmpdb, tmp_path):
         CHECK (switch_mode IN ('time', 'load_balance', 'dynamic')),
       interval_hours INTEGER, custom_interval_minutes INTEGER,
       interval_start_time TEXT, fixed_switch_time TEXT,
-      night_window_start TEXT, night_window_end TEXT,
-      night_optimize_enabled INTEGER, switch_diff_mode TEXT,
+      switch_diff_mode TEXT,
       switch_diff_gb REAL, switch_diff_pct REAL, time_switch_mode TEXT,
       exclusion_action TEXT, recovery_action TEXT,
       paused INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,

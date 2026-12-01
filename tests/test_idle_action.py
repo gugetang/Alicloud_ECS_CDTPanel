@@ -448,15 +448,16 @@ def test_next_switch_time_dynamic_no_anchor_from_start():
     assert next_switch_time(noon(), cfg2, None) is None
 
 
-def test_next_switch_time_fixed_and_night():
+def test_next_switch_time_fixed_and_auto():
     cfg = Config(switch_mode="time", time_switch_mode="fixed_time",
                  fixed_switch_time="03:00")
     assert next_switch_time(noon(), cfg, None) == dt.datetime(
         2026, 11, 23, 3, 0, tzinfo=TZ)
-    cfg2 = Config(switch_mode="time", time_switch_mode="night_only",
-                  night_window_start="00:00", night_window_end="04:00")
+    # auto（夜间优化已删除）：仅固定时刻，不再算夜间窗口
+    cfg2 = Config(switch_mode="time", time_switch_mode="auto",
+                  fixed_switch_time="03:00")
     assert next_switch_time(noon(), cfg2, None) == dt.datetime(
-        2026, 11, 23, 0, 0, tzinfo=TZ)
+        2026, 11, 23, 3, 0, tzinfo=TZ)
     # load_balance 没有计划切换时刻
     assert next_switch_time(noon(), Config(switch_mode="load_balance"),
                             None) is None
