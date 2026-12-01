@@ -38,6 +38,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # 默认 30，最少 30（小于 30 按 30 算，见 engine.from_settings）。
     "dynamic_interval_minutes": "30",
     "exclusion_action": "none",          # none | stop | stop_charging
+    # 闲时动作（全局默认，分组未填时继承）：none=不处理（默认，现有行为）；
+    # stop=停机（普通停机）；stop_charging=节省停机。选停机/节省停机时，
+    # 未在服务的成员闲时停掉，停机期间保活不拉起，到切换时间提前拉起。
+    "idle_action": "none",
     # 阈值恢复默认拉起：start=恢复时调用开机拉起（默认）；keep_stopped=恢复入池但保持停机。
     # 恢复线 = 保护阈值 - 2%（防抖动滞后值，见 README“阈值恢复默认拉起”）。
     "threshold_recovery_action": "start",
@@ -156,6 +160,8 @@ EVENT_TOGGLE_KEYS = {
     "instance_stop": "notify_instance_status",
     "instance_delete": "notify_instance_status",
     "eip_replace": "notify_instance_status",
+    # 商家停机（非正常停机）也是实例状态变化，共用实例状态开关。
+    "provider_stop": "notify_instance_status",
     "threshold_alarm": "notify_threshold_alarm",
     "group_change": "notify_group_change",
     "update_available": "notify_update_available",
