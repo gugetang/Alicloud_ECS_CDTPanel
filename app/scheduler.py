@@ -607,7 +607,7 @@ def run_once(dry_run: bool = False, refresh: bool = True,
     _flags = db.get_flags(_flag_keys)
     fixed_by_group = {g.id: set(filter(None, [_flags.get(f"fixed_done:{g.id}", "")]))
                       for g in groups}
-    anchor_by_group = {g.id: _flag_dt(_flags.get(f"last_time_switch:{g.id}", ""))
+    anchor_by_group = {g.id: _parse_flag_dt(_flags.get(f"last_time_switch:{g.id}", ""), now)
                        for g in groups}
     # 流量更新后自动重新加入 DDNS：每轮开始先恢复评估，再算分配。
     # 恢复的实例在同一轮就重新进入候选池（dry-run 同样体现，不等下一轮）。
