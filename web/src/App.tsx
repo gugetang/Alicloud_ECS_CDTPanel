@@ -2452,18 +2452,6 @@ export default function App() {
       </div>
     );
   }
-  // 当前费用卡片右上角：最后一次账单读取日期（本地 YYYY-MM-DD）。
-  // 取各账户 billing_updated_at（秒级时间戳）的最大值；全为 0/缺失时退而取
-  // 最近一次调度的 ran_at 日期；两者都没有就不显示。
-  const maxBillingTs = Math.max(0, ...accounts.map((a) => (a.billing_updated_at as number) || 0));
-  const costAsOf = (() => {
-    if (maxBillingTs > 0) {
-      const d = new Date(maxBillingTs * 1000);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    }
-    return (((status?.scheduler as Any)?.last_run?.ran_at as string) || "").slice(0, 10);
-  })();
-
   // 本月流量卡片：总额度与已用占比（总额度为 0 时不显示百分比）。
   const totalQuota = accounts.reduce((s, a) => s + ((a.quota_gb as number) ?? 200), 0);
   const totalUsedPct = totalQuota > 0 ? ((status?.total_used_gb ?? 0) / totalQuota * 100) : null;
@@ -2704,7 +2692,6 @@ export default function App() {
               <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}><h3>{t("当前费用")}</h3>
               <div className="big">{costConverted ? `${costConverted.total.toFixed(2)} ${costConverted.cur}` : (Object.entries((status?.total_cost as Any) || {}).map(([c, v]) => `${fmtCost(v)} ${c}`).join(" / ") || "—")}</div>
               </div>
-              {costAsOf ? <div style={{ textAlign: "right" }}><span style={{ color: "var(--text)", fontSize: 13 }}>{costAsOf}</span></div> : null}
             </div>
           </div>
           <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
