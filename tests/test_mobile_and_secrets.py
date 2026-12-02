@@ -592,7 +592,7 @@ def test_add_domain_button_at_bottom_right_of_domains_card():
     tsx = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert tsx.count('>{t("+ 添加域名")}</button>') == 1
     # 右下角一行：表格之后、弹窗之前
-    assert '<div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>\n            <button className="btn" onClick={() => { setAddDomName(""); setShowAddDom(true); }}>{t("+ 添加域名")}</button>\n          </div>' in tsx
+    assert '<div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>\n            <button className="btn" onClick={() => { setAddDomName(""); setShowAddDom(true); }} title={t("添加一个新的域名")}>{t("+ 添加域名")}</button>\n          </div>' in tsx
     # 按钮在域名表格之后（不在顶行）
     dom = tsx.index('<table className="domains-table">')
     tbl_end = tsx.index("</table>", dom)

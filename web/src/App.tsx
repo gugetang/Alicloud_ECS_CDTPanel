@@ -134,6 +134,7 @@ function CustomValueDialog({ title, label, cancel, ok, onSave, onClose, children
   title: string; label: string; cancel: string; ok: string;
   onSave: () => void; onClose: () => void; children: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div className="modal-overlay" onClick={onSave}>
       <div className="modal" onClick={(e) => { e.stopPropagation(); if (isDragHandleTarget(e.target as HTMLElement)) onSave(); }}>
@@ -143,8 +144,8 @@ function CustomValueDialog({ title, label, cancel, ok, onSave, onClose, children
           {children}
         </div>
         <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
-          <button className="btn ghost" onClick={onClose}>{cancel}</button>
-          <button className="btn" onClick={onSave}>{ok}</button>
+          <button className="btn ghost" onClick={onClose} title={t("取消，不保存并关闭对话框")}>{cancel}</button>
+          <button className="btn" onClick={onSave} title={t("确定并保存")}>{ok}</button>
         </div>
       </div>
     </div>
@@ -248,7 +249,7 @@ function Toggle({ checked, onChange, label }: {
   label: string;
 }) {
   return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label}
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} title={label}
       className={checked ? "switch on" : "switch"}
       onClick={() => onChange(!checked)}>
       <span className="switch-knob" />
@@ -499,7 +500,7 @@ function InstanceForm({ account, settings, count, groups, onDone, onCancel, onAu
               <option value="__custom">{t("自定义…")}</option>
             </select>
             <button className="btn ghost" onClick={autoDiscover} disabled={formBusy} title={t("自动发现")}>{t("自动发现")}</button>
-            <button className="btn ghost" onClick={() => loadRegions(true)} disabled={formBusy}>{t("更新区域")}</button>
+            <button className="btn ghost" onClick={() => loadRegions(true)} disabled={formBusy} title={t("重新拉取最新的区域列表")}>{t("更新区域")}</button>
           </div>
           {regionCustom && <input value={regionCustomVal} onChange={(e) => setRegionCustomVal(e.target.value)} placeholder={t("区域 ID，如 cn-hongkong")} style={{ marginTop: 6 }} />}</div>
         <div><label>{t("参数设置")}</label>
@@ -606,11 +607,11 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
           <>
             <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
             <div className="menu">
-              <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }}>
+              <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }} title={t("切换到简体中文")}>
                 <span>简体中文</span>
                 <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
               </button>
-              <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }}>
+              <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }} title={t("切换到英文")}>
                 <span>English</span>
                 <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
               </button>
@@ -627,7 +628,7 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
             <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
             <div className="menu">
               {(["light", "dark", "system"] as const).map((v) => (
-                <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }}>
+                <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }} title={t("切换到{theme}主题", { theme: v === "light" ? t("亮色") : v === "dark" ? t("暗色") : t("跟随系统") })}>
                   <span className="menu-ico"><ThemeIcon theme={v} /></span>
                   <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
                   <span className="menu-check">{theme === v ? "✓" : ""}</span>
@@ -646,7 +647,7 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
             <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
             <div className="menu">
               {ACCENTS.map((a) => (
-                <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)}>
+                <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)} title={t("切换到{name}配色", { name: lang === "zh" ? a.zh : a.en })}>
                   <span className="menu-swatch" style={{ background: a.gradient }} />
                   <span>{lang === "zh" ? a.zh : a.en}</span>
                   <span className="menu-check">{accent === a.id ? "✓" : ""}</span>
@@ -694,11 +695,11 @@ function LoginScreen({ info, oauthMsg, onDone, theme, setTheme, accent, setAccen
             <>
               <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
               <div className="menu">
-                <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }}>
+                <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }} title={t("切换到简体中文")}>
                   <span>简体中文</span>
                   <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
                 </button>
-                <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }}>
+                <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }} title={t("切换到英文")}>
                   <span>English</span>
                   <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
                 </button>
@@ -715,7 +716,7 @@ function LoginScreen({ info, oauthMsg, onDone, theme, setTheme, accent, setAccen
               <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
               <div className="menu">
                 {(["light", "dark", "system"] as const).map((v) => (
-                  <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }}>
+                  <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }} title={t("切换到{theme}主题", { theme: v === "light" ? t("亮色") : v === "dark" ? t("暗色") : t("跟随系统") })}>
                     <span className="menu-ico"><ThemeIcon theme={v} /></span>
                     <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
                     <span className="menu-check">{theme === v ? "✓" : ""}</span>
@@ -734,7 +735,7 @@ function LoginScreen({ info, oauthMsg, onDone, theme, setTheme, accent, setAccen
               <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
               <div className="menu">
                 {ACCENTS.map((a) => (
-                  <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)}>
+                  <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)} title={t("切换到{name}配色", { name: lang === "zh" ? a.zh : a.en })}>
                     <span className="menu-swatch" style={{ background: a.gradient }} />
                     <span>{lang === "zh" ? a.zh : a.en}</span>
                     <span className="menu-check">{accent === a.id ? "\u2713" : ""}</span>
@@ -1115,6 +1116,15 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
         </div>
       )}
       <div style={{ marginTop: 12, paddingLeft: "2em" }}>
+        <label className="lbl">{t("闲时动作")}</label>
+        <Seg value={gIdle} options={[
+          { value: "", label: t("跟随系统") },
+          { value: "none", label: t("不处理"), title: t("不处理：未在服务的实例保持运行（现有行为）") },
+          { value: "stop_charging", label: t("节省停机"), title: t("未在服务的实例闲时节省停机，切换前提前拉起") },
+          { value: "stop", label: t("停机"), title: t("未在服务的实例闲时停机，切换前提前拉起") },
+        ]} onChange={(v) => { setGIdle(v); savePatch({ idle_action: v }); }} />
+      </div>
+      <div style={{ marginTop: 12, paddingLeft: "2em" }}>
         <label className="lbl">{t("阈值动作")}</label>
         <Seg value={gExcl} options={[
           { value: "", label: t("跟随系统") },
@@ -1130,15 +1140,6 @@ function GroupCard({ g, settings, accounts, domains, dotEl, run, setMsg, showSet
           { value: "start", label: t("恢复时拉起"), title: t("流量恢复后自动拉起实例") },
           { value: "keep_stopped", label: t("恢复入池但保持停机"), title: t("流量恢复后重新加入轮巡，但保持停机") },
         ]} onChange={(v) => { setGRecovery(v); savePatch({ recovery_action: v }); }} />
-      </div>
-      <div style={{ marginTop: 12, paddingLeft: "2em" }}>
-        <label className="lbl">{t("闲时动作")}</label>
-        <Seg value={gIdle} options={[
-          { value: "", label: t("跟随系统") },
-          { value: "none", label: t("不处理"), title: t("不处理：未在服务的实例保持运行（现有行为）") },
-          { value: "stop", label: t("停机"), title: t("未在服务的实例闲时停机，切换前提前拉起") },
-          { value: "stop_charging", label: t("节省停机"), title: t("未在服务的实例闲时节省停机，切换前提前拉起") },
-        ]} onChange={(v) => { setGIdle(v); savePatch({ idle_action: v }); }} />
       </div>
       </>)}
       </>)}
@@ -1307,8 +1308,8 @@ function ChannelCard({ kind, settings, saveSettings, run }: {
             return res;
           }, t("Telegram 连接正常"))} title={t("检测连接")}>{t("检测连接")}</button>
         )}
-        <button className="btn ghost" onClick={() => run(() => testSend("/api/notify/test-daily", { channel: kind }), t("测试已发送到{title}", { title }))}>{t("发送测试")}</button>
-        <button className="btn" onClick={() => run(() => testSend("/api/notify/send-daily", { channel: kind }), t("日报已手动推送到{title}", { title }))}>{t("立即推送")}</button>
+        <button className="btn ghost" onClick={() => run(() => testSend("/api/notify/test-daily", { channel: kind }), t("测试已发送到{title}", { title }))} title={t("向该渠道发送一条测试通知")}>{t("发送测试")}</button>
+        <button className="btn" onClick={() => run(() => testSend("/api/notify/send-daily", { channel: kind }), t("日报已手动推送到{title}", { title }))} title={t("立即向该渠道推送今日日报")}>{t("立即推送")}</button>
       </div>
     </div>
   );
@@ -1430,7 +1431,7 @@ function LoginSecurity({ saveSettings, settings, setMsg }: {
       <div className="row" style={{ marginTop: 8 }}>
         {bound.google ? (<>
           <span className="muted">{t("已绑定 Google 账号")}</span><span className="spacer" />
-          <button className="btn ghost" disabled={busy} onClick={() => unbindOAuth("google")}>{t("解绑")}</button>
+          <button className="btn ghost" disabled={busy} onClick={() => unbindOAuth("google")} title={t("解绑 Google 账号")}>{t("解绑")}</button>
         </>) : (<span className="muted">{t("未绑定：下次用 Google 登录会自动绑定")}</span>)}
       </div></div>
       <h3 style={{ marginTop: 20, paddingLeft: "2em", fontSize: 14 }}>{t("GitHub 登录")}</h3>
@@ -1441,7 +1442,7 @@ function LoginSecurity({ saveSettings, settings, setMsg }: {
       <div className="row" style={{ marginTop: 8 }}>
         {bound.github ? (<>
           <span className="muted">{t("已绑定 GitHub 账号")}</span><span className="spacer" />
-          <button className="btn ghost" disabled={busy} onClick={() => unbindOAuth("github")}>{t("解绑")}</button>
+          <button className="btn ghost" disabled={busy} onClick={() => unbindOAuth("github")} title={t("解绑 GitHub 账号")}>{t("解绑")}</button>
         </>) : (<span className="muted">{t("未绑定：下次用 GitHub 登录会自动绑定")}</span>)}
       </div></div>
       {secMsg && <p style={{ color: "#f87171", marginTop: 12, paddingLeft: "2em" }}>{secMsg}</p>}
@@ -1635,7 +1636,7 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
               {wdError ? t("云端状态加载失败：{err}", { err: wdError }) : !wdStatus ? t("云端状态未知") : !wdStatus.configured ? t("未配置 WebDAV 地址") : wdStatus.exists ? t("云端已有备份：{size}，{modified}", { size: fmtSize(wdStatus.size ?? 0), modified: wdStatus.modified || "" }) : t("云端暂无备份")}
             </p>
             <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
-              <button className="btn ghost" onClick={() => setShowWdDialog(false)}>{t("关闭")}</button>
+              <button className="btn ghost" onClick={() => setShowWdDialog(false)} title={t("关闭对话框")}>{t("关闭")}</button>
             </div>
           </div>
         </div>
@@ -2617,8 +2618,8 @@ export default function App() {
                         <div className="muted" style={{ marginTop: 4 }}>{t("正在更新，倒计时结束后自动刷新")}</div>
                         <div className="muted">{t("新版本上线后会提前刷新")}</div>
                         <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 10 }}>
-                          <button onClick={() => location.reload()}>{t("立即刷新")}</button>
-                          <button onClick={() => setUpdCountdown(null)}>{t("取消倒计时")}</button>
+                          <button onClick={() => location.reload()} title={t("立即刷新页面以加载新版本")}>{t("立即刷新")}</button>
+                          <button onClick={() => setUpdCountdown(null)} title={t("取消自动更新倒计时")}>{t("取消倒计时")}</button>
                         </div>
                       </div>
                     ) : (
@@ -2638,7 +2639,7 @@ export default function App() {
                             setMsg(r.manual ? `${r.message}：${r.manual}` : (r.message || t("无法在线更新")));
                           }
                         } catch (e: any) { setMsg(e?.message || t("更新失败")); } finally { setUpdBusy(false); }
-                      }}>{t("立即更新")}</button>
+                      }} title={t("立即更新到最新版本")}>{t("立即更新")}</button>
                       <button disabled={updBusy} onClick={async () => {
                         setUpdBusy(true);
                         try {
@@ -2646,7 +2647,7 @@ export default function App() {
                           setUpd(r);
                           setMsg(r.update_available ? t("发现新版本") : t("已是最新版本"));
                         } catch (e: any) { setMsg(e?.message || t("检查更新失败")); } finally { setUpdBusy(false); }
-                      }}>{t("检查更新")}</button>
+                      }} title={t("检查是否有新版本")}>{t("检查更新")}</button>
                       </>
                     )}
                     </div>
@@ -2661,11 +2662,11 @@ export default function App() {
                 <>
                   <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
                   <div className={menuLeft.lang ? "menu menu-left" : "menu"}>
-                    <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }}>
+                    <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }} title={t("切换到简体中文")}>
                       <span>简体中文</span>
                       <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
                     </button>
-                    <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }}>
+                    <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }} title={t("切换到英文")}>
                       <span>English</span>
                       <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
                     </button>
@@ -2682,7 +2683,7 @@ export default function App() {
                   <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
                   <div className={menuLeft.theme ? "menu menu-left" : "menu"}>
                     {(["light", "dark", "system"] as const).map((v) => (
-                      <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }}>
+                      <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }} title={t("切换到{theme}主题", { theme: v === "light" ? t("亮色") : v === "dark" ? t("暗色") : t("跟随系统") })}>
                         <span className="menu-ico"><ThemeIcon theme={v} /></span>
                         <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
                         <span className="menu-check">{theme === v ? "✓" : ""}</span>
@@ -2701,7 +2702,7 @@ export default function App() {
                   <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
                   <div className={menuLeft.accent ? "menu menu-left" : "menu"}>
                     {ACCENTS.map((a) => (
-                      <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)}>
+                      <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)} title={t("切换到{name}配色", { name: lang === "zh" ? a.zh : a.en })}>
                         <span className="menu-swatch" style={{ background: a.gradient }} />
                         <span>{lang === "zh" ? a.zh : a.en}</span>
                         <span className="menu-check">{accent === a.id ? "\u2713" : ""}</span>
@@ -2740,24 +2741,24 @@ export default function App() {
             仍是一行横向滑动（见 styles.css 里 nav 的手机端规则）。 */}
         {authState === "authed" && (
           <nav ref={navRef}>{TABS.map(([k, label]) => (
-            <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>{t(label)}</button>
+            <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)} title={t("切换到{label}", { label: t(label) })}>{t(label)}</button>
           ))}</nav>
         )}
       </header>
       {tab === "config" && (
         <div className="subtabs" ref={subtabsRef}>{SUB_TABS.map(([k, label]) => (
-          <button key={k} className={subTab === k ? "active" : ""} onClick={() => setSubTab(k)}>{t(label)}</button>
+          <button key={k} className={subTab === k ? "active" : ""} onClick={() => setSubTab(k)} title={t("切换到{label}", { label: t(label) })}>{t(label)}</button>
         ))}</div>
       )}
-      {msg && <div className={`toast${msgError ? " toast-error" : ""}`} role="alert"><span>{msg}</span><button className="toast-close" aria-label={t("关闭")} onClick={() => { setMsg(""); setMsgError(false); }}>×</button></div>}
+      {msg && <div className={`toast${msgError ? " toast-error" : ""}`} role="alert"><span>{msg}</span><button className="toast-close" aria-label={t("关闭")} title={t("关闭")} onClick={() => { setMsg(""); setMsgError(false); }}>×</button></div>}
       {connError ? (
         <p className="notice" style={{ marginBottom: 12 }}>{connError}{" "}
-          <button className="btn btn-sm" onClick={() => { setConnError(""); checkAuth(); }}>{t("重试")}</button>
+          <button className="btn btn-sm" onClick={() => { setConnError(""); checkAuth(); }} title={t("重新尝试连接")}>{t("重试")}</button>
         </p>
       ) : null}
       {loadError && (authState === "authed" || authState === "public") ? (
         <p className="notice" style={{ marginBottom: 12 }}>{loadError}{" "}
-          <button className="btn btn-sm" onClick={() => void (authState === "public" ? loadPublic() : load())}>{t("重试")}</button>
+          <button className="btn btn-sm" onClick={() => void (authState === "public" ? loadPublic() : load())} title={t("重新加载数据")}>{t("重试")}</button>
         </p>
       ) : null}
 
@@ -2811,7 +2812,7 @@ export default function App() {
                     ) : (a.evicted && (a.instance_status === "Running" || a.instance_status === "Starting") && (a.exclusion_action_effective === "stop" || a.exclusion_action_effective === "stop_charging") ? (
                       <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(217,119,6,0.12)", border: "1px solid rgba(217,119,6,0.35)", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                         <span>{t("已超保护阈值，下一轮调度将停机")}</span>
-                        <button className="btn" disabled={!!acting[a.id]} onClick={(e) => { e.stopPropagation(); changeThresholdAction(a); }}>{t("更改阀值动作")}</button>
+                        <button className="btn" disabled={!!acting[a.id]} onClick={(e) => { e.stopPropagation(); changeThresholdAction(a); }} title={t("把该实例的阀值动作临时改为仅踢出 DDNS")}>{t("更改阀值动作")}</button>
                       </div>
                     ) : null)}
                     <div className="server-card-body">
@@ -2905,7 +2906,7 @@ export default function App() {
             ))}</tbody></table></div>
           )}
           <div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
-            <button className="btn" onClick={() => setEditingId("new")}>{t("+ 添加实例")}</button>
+            <button className="btn" onClick={() => setEditingId("new")} title={t("添加一个新的实例")}>{t("+ 添加实例")}</button>
           </div>
         </>
       )}
@@ -2964,7 +2965,7 @@ export default function App() {
                 )}</td></tr>
               ); })}</tbody></table></div>
           <div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
-            <button className="btn" onClick={() => { setAddDomName(""); setShowAddDom(true); }}>{t("+ 添加域名")}</button>
+            <button className="btn" onClick={() => { setAddDomName(""); setShowAddDom(true); }} title={t("添加一个新的域名")}>{t("+ 添加域名")}</button>
           </div>
           {showAddDom && (
             <div className="modal-overlay" onClick={() => void submitAddDomain(true)}>
@@ -2975,7 +2976,7 @@ export default function App() {
                   <input placeholder={t("域名，如 www.example.xyz")} value={addDomName} onChange={(e) => setAddDomName(e.target.value)} style={{ width: "100%" }} />
                 </div>
                 <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
-                  <button className="btn ghost" onClick={() => setShowAddDom(false)}>{t("取消")}</button>
+                  <button className="btn ghost" onClick={() => setShowAddDom(false)} title={t("取消，不添加域名并关闭对话框")}>{t("取消")}</button>
                   <button className="btn" title={t("添加")} onClick={() => {
                     if (!addDomName.trim()) { setMsg(t("请填写域名")); return; }
                     void submitAddDomain(true);
@@ -3044,11 +3045,11 @@ export default function App() {
               {domains.filter((d) => !d.group_id).length === 0 && (
                 <div className="row" style={{ marginTop: 8 }}>
                   <span className="muted">{t("请先创建域名")}</span><span className="spacer" />
-                  <button className="btn ghost" onClick={() => { setShowNewGroup(false); setNewGroupName(""); setNewGroupRunMode("follow"); setNewGroupSwitchMode("follow"); setNewGroupDomain(""); setTab("domains"); setAddDomName(""); setShowAddDom(true); }}>{t("去创建域名")}</button>
+                  <button className="btn ghost" onClick={() => { setShowNewGroup(false); setNewGroupName(""); setNewGroupRunMode("follow"); setNewGroupSwitchMode("follow"); setNewGroupDomain(""); setTab("domains"); setAddDomName(""); setShowAddDom(true); }} title={t("前往域名管理创建域名")}>{t("去创建域名")}</button>
                 </div>
               )}
               <div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
-                <button className="btn ghost" onClick={() => { setShowNewGroup(false); setNewGroupName(""); setNewGroupRunMode("follow"); setNewGroupSwitchMode("follow"); setNewGroupDomain(""); }}>{t("取消")}</button>
+                <button className="btn ghost" onClick={() => { setShowNewGroup(false); setNewGroupName(""); setNewGroupRunMode("follow"); setNewGroupSwitchMode("follow"); setNewGroupDomain(""); }} title={t("取消，不创建分组并关闭对话框")}>{t("取消")}</button>
                 <button className="btn" title={t("创建分组")} onClick={() => {
                   if (!newGroupName.trim()) { setMsg(t("请填写分组名")); return; }
                   const payload: Any = { name: newGroupName.trim(),
@@ -3071,7 +3072,7 @@ export default function App() {
             </div>
           )}
           <div className="row" style={{ justifyContent: "flex-end" }}>
-            <button className="btn" onClick={() => setShowNewGroup(!showNewGroup)}>{t("+ 新建分组")}</button>
+            <button className="btn" onClick={() => setShowNewGroup(!showNewGroup)} title={t("新建一个分组")}>{t("+ 新建分组")}</button>
           </div>
         </>
       )}
@@ -3083,7 +3084,7 @@ export default function App() {
               {t("一个分组只选一种模式（定时轮巡 / 负载均衡 / 动态模式），不同分组可以选不同模式。这里的时间/差值参数是")}
               <b>{t("新建分组的默认值")}</b>
               {t("，分组里未填的项继承这里的值。")}
-              <button className="btn" style={{ marginLeft: 8 }} onClick={() => setTab("groups")}>{t("去分组管理")}</button>
+              <button className="btn" style={{ marginLeft: 8 }} onClick={() => setTab("groups")} title={t("前往分组管理页面")}>{t("去分组管理")}</button>
             </div>
             <div className="form2" style={{ paddingLeft: "2em", gridTemplateColumns: "1fr" }}>
               <div><label className="req">{t("月度流量额度 *（G）")}</label><input defaultValue={String(settings.quota_gb ?? 200)} id="s-quota" onBlur={() => saveParamSettings()} /></div>
@@ -3160,6 +3161,14 @@ export default function App() {
                 </CustomValueDialog>)}
             </div>)}
             <div style={{ marginTop: 12, paddingLeft: "2em" }}>
+              <label className="lbl">{t("闲时动作")}</label>
+              <Seg value={sIdle} options={[
+                { value: "none", label: t("不处理"), title: t("不处理：未在服务的实例保持运行（现有行为）") },
+                { value: "stop_charging", label: t("节省停机"), title: t("未在服务的实例闲时节省停机，切换前提前拉起") },
+                { value: "stop", label: t("停机"), title: t("未在服务的实例闲时停机，切换前提前拉起") },
+              ]} onChange={(v) => { setSIdle(v); saveParamSettings({ idle_action: v }); }} />
+            </div>
+            <div style={{ marginTop: 12, paddingLeft: "2em" }}>
               <label className="lbl">{t("阈值动作")}</label>
               <Seg value={sExcl} options={[
                 { value: "none", label: t("踢出DDNS"), title: t("只踢出 DDNS，实例继续运行，不停机") },
@@ -3173,14 +3182,6 @@ export default function App() {
                 { value: "start", label: t("恢复时拉起（默认）"), title: t("流量恢复后自动拉起实例") },
                 { value: "keep_stopped", label: t("恢复入池但保持停机"), title: t("流量恢复后重新加入轮巡，但保持停机") },
               ]} onChange={(v) => { setSRecovery(v); saveParamSettings({ threshold_recovery_action: v }); }} />
-            </div>
-            <div style={{ marginTop: 12, paddingLeft: "2em" }}>
-              <label className="lbl">{t("闲时动作")}</label>
-              <Seg value={sIdle} options={[
-                { value: "none", label: t("不处理"), title: t("不处理：未在服务的实例保持运行（现有行为）") },
-                { value: "stop", label: t("停机"), title: t("未在服务的实例闲时停机，切换前提前拉起") },
-                { value: "stop_charging", label: t("节省停机"), title: t("未在服务的实例闲时节省停机，切换前提前拉起") },
-              ]} onChange={(v) => { setSIdle(v); saveParamSettings({ idle_action: v }); }} />
             </div>
             <div style={{ marginTop: 12 }}>
               <label className="req" style={{ fontSize: 16 }}>{t("API 刷新时间 *（分钟）")}</label>
@@ -3283,7 +3284,7 @@ export default function App() {
       {tab === "config" && subTab === "logs" && (
         <div className="card"><h2>{t("日志统计")}</h2>
           <div className="row" style={{ marginBottom: 12 }}>
-            <button className="btn ghost" onClick={() => loadLogs()}>{t("刷新日志")}</button>
+            <button className="btn ghost" onClick={() => loadLogs()} title={t("重新加载最新的操作日志")}>{t("刷新日志")}</button>
           </div>
           {logs.length === 0 && <p className="muted">{t("暂无日志。")}</p>}
           {logs.map((e) => (
