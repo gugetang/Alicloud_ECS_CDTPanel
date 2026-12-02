@@ -81,7 +81,9 @@ def _billing_client(monkeypatch, calls, fail_first=0):
             state["n"] += 1
             raise RuntimeError("boom")
         if action == "DescribeInstanceBill":
-            return json.dumps({"Data": {"BillingCycle": "2026-11",
+            # 像真实 BSS 一样回显请求的 BillingCycle（不写死月份，否则
+            # 跨月后 test_billing_timezone_param 必然失败）。
+            return json.dumps({"Data": {"BillingCycle": (params or {}).get("BillingCycle", "2026-11"),
                                         "Items": {"Item": [{"PretaxAmount": 1.5}]}}})
         return json.dumps({"Data": {"AvailableAmount": 10.0, "Currency": "USD"}})
 
