@@ -62,6 +62,8 @@ nav button.active { border:2px solid var(--accent); font-weight:600; padding:7px
    网格默认拉伸，同行卡片等高。 */
 .dash-overview { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:16px; margin-bottom:16px; }
 .dash-overview .card { margin-bottom:0; min-width:0; }
+/* 概览 4 张卡片的标题不加粗（h3 默认加粗，只改这 4 个，不动 .card h3 全局规则） */
+.dash-overview .card h3 { font-weight:400; }
 /* 运行概览卡片边框颜色：平时不变，悬停/点按/选中时边框变成本卡颜色；只改颜色，无发光、无渐变、无动画。 */
 .dash-overview .dash-blue:hover, .dash-overview .dash-blue:active, .dash-overview .dash-blue.selected { border-color:var(--dot-blue); }
 .dash-overview .dash-green:hover, .dash-overview .dash-green:active, .dash-overview .dash-green.selected { border-color:var(--dot-green); }

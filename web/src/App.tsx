@@ -29,14 +29,42 @@ const SUB_TABS: [SubTab, string][] = [
 
 const BUILTIN_REGIONS: { region_id: string; local_name: string }[] = [
   { region_id: "cn-hongkong", local_name: "中国香港" },
-  { region_id: "ap-southeast-1", local_name: "新加坡" },
-  { region_id: "ap-northeast-1", local_name: "东京" },
-  { region_id: "us-west-1", local_name: "硅谷" },
-  { region_id: "eu-central-1", local_name: "法兰克福" },
   { region_id: "cn-beijing", local_name: "北京" },
   { region_id: "cn-shanghai", local_name: "上海" },
   { region_id: "cn-shenzhen", local_name: "深圳" },
   { region_id: "cn-hangzhou", local_name: "杭州" },
+  { region_id: "cn-chengdu", local_name: "成都" },
+  { region_id: "cn-guangzhou", local_name: "广州" },
+  { region_id: "cn-nanjing", local_name: "南京" },
+  { region_id: "cn-wuhan", local_name: "武汉" },
+  { region_id: "cn-xian", local_name: "西安" },
+  { region_id: "cn-chongqing", local_name: "重庆" },
+  { region_id: "cn-tianjin", local_name: "天津" },
+  { region_id: "cn-qingdao", local_name: "青岛" },
+  { region_id: "cn-zhengzhou", local_name: "郑州" },
+  { region_id: "cn-heyuan", local_name: "河源" },
+  { region_id: "cn-fuzhou", local_name: "福州" },
+  { region_id: "ap-southeast-1", local_name: "新加坡" },
+  { region_id: "ap-southeast-2", local_name: "悉尼" },
+  { region_id: "ap-southeast-3", local_name: "吉隆坡" },
+  { region_id: "ap-southeast-5", local_name: "雅加达" },
+  { region_id: "ap-southeast-6", local_name: "马尼拉" },
+  { region_id: "ap-southeast-7", local_name: "曼谷" },
+  { region_id: "ap-northeast-1", local_name: "东京" },
+  { region_id: "ap-northeast-2", local_name: "首尔" },
+  { region_id: "ap-south-1", local_name: "孟买" },
+  { region_id: "ap-south-2", local_name: "海得拉巴" },
+  { region_id: "ap-east-1", local_name: "香港" },
+  { region_id: "us-east-1", local_name: "弗吉尼亚" },
+  { region_id: "us-west-1", local_name: "硅谷" },
+  { region_id: "eu-west-1", local_name: "都柏林" },
+  { region_id: "eu-central-1", local_name: "法兰克福" },
+  { region_id: "eu-west-3", local_name: "巴黎" },
+  { region_id: "eu-north-1", local_name: "斯德哥尔摩" },
+  { region_id: "me-east-1", local_name: "迪拜" },
+  { region_id: "me-central-1", local_name: "阿布扎比" },
+  { region_id: "sa-east-1", local_name: "圣保罗" },
+  { region_id: "af-south-1", local_name: "开普敦" },
 ];
 
 // 区域英文缩写：列表与卡片里只显示缩写（如 cn-hongkong → HK、ap-northeast-2 → SEL）。
@@ -188,6 +216,13 @@ const trafficCell = (a: Any, isNic: boolean) => isNic ? (
 const shortVersion = (v: string | null | undefined) => {
   if (!v) return "";
   return v.startsWith("v") ? v : v.slice(0, 7);
+};
+// 页脚只显示已发布的版本标签（如 v2.8.6）：
+// 带提交后缀（v2.8.6-2-gXXXX）、纯 SHA、dev 一律不显示版本号。
+const releaseTag = (v: string | null | undefined) => {
+  if (!v) return "";
+  const m = /^v\d+\.\d+\.\d+/.exec(v);
+  return m ? m[0] : "";
 };
 const maskIp = (ip: string | null | undefined) => {
   if (!ip) return "—";
@@ -541,12 +576,16 @@ function SiteFooter({ version }: { version?: string }) {
 }
 
 // ---------------- 首次登录：填写管理员信息 ----------------
-function SetupScreen({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
-  const { t } = useI18n();
+// 右上角与登录页同一排按钮：语言 / 主题 / 风格（不含退出，注册页无处可退）。
+function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { onDone: () => void; onSkip: () => void; theme: string; setTheme: (v: string) => void; accent: string; setAccent: (v: string) => void }) {
+  const { lang, setLang, t } = useI18n();
   const [name, setName] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [msg, setMsg] = useState("");
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const submit = async () => {
     if (pw.length < 6) { setMsg(t("密码至少 6 位")); return; }
     if (pw !== pw2) { setMsg(t("两次密码不一致")); return; }
@@ -558,6 +597,66 @@ function SetupScreen({ onDone, onSkip }: { onDone: () => void; onSkip: () => voi
   };
   return (
     <>
+    <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+      <div className="theme-menu">
+        <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setAccentMenuOpen(false); }}>
+          <span className="lang-on">{lang === "zh" ? "中" : "En"}</span>
+        </button>
+        {langMenuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
+            <div className="menu">
+              <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }}>
+                <span>简体中文</span>
+                <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
+              </button>
+              <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }}>
+                <span>English</span>
+                <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      <div className="theme-menu">
+        <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setAccentMenuOpen(false); }}>
+          <ThemeIcon theme={theme} size={18} />
+        </button>
+        {themeMenuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
+            <div className="menu">
+              {(["light", "dark", "system"] as const).map((v) => (
+                <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }}>
+                  <span className="menu-ico"><ThemeIcon theme={v} /></span>
+                  <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
+                  <span className="menu-check">{theme === v ? "✓" : ""}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="theme-menu">
+        <button className="btn ghost theme-btn" aria-label={t("主题风格")} title={t("主题风格")} onClick={() => { setAccentMenuOpen(!accentMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); }}>
+          <PaletteIcon size={18} />
+        </button>
+        {accentMenuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
+            <div className="menu">
+              {ACCENTS.map((a) => (
+                <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)}>
+                  <span className="menu-swatch" style={{ background: a.gradient }} />
+                  <span>{lang === "zh" ? a.zh : a.en}</span>
+                  <span className="menu-check">{accent === a.id ? "✓" : ""}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
     <div className="auth-wrap">
       <div className="card">
         <div className="auth-title">{t("欢迎使用 CDT 面板")}</div>
@@ -2448,7 +2547,7 @@ export default function App() {
   if (authState === "setup") {
     return (
       <div className="app">
-        <SetupScreen onDone={() => { setAuthState("authed"); }} onSkip={() => { setAuthState("authed"); }} />
+        <SetupScreen onDone={() => { setAuthState("authed"); }} onSkip={() => { setAuthState("authed"); }} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} />
       </div>
     );
   }
@@ -2668,7 +2767,7 @@ export default function App() {
             <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
               <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
               <div style={{ marginTop: "auto", paddingTop: 8 }}>
-                <span style={{ color: "var(--accent)" }}>{t("调度")}{(status?.scheduler as Any)?.paused ? t("已暂停") : t("运行中")} · {t("API 刷新")} {Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
+                <span style={{ color: "var(--accent)" }}>{t("API频率")}：{Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
               </div>
             </div>
             <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
@@ -3196,7 +3295,7 @@ export default function App() {
           ))}
         </div>
       )}
-      <SiteFooter version={authState === "authed" ? (upd?.current_version ? shortVersion(upd.current_version) : "v1.0.0") : undefined} />
+      <SiteFooter version={authState === "authed" ? releaseTag(upd?.current_version) || undefined : undefined} />
       {loginModalOpen && (
         <div className="modal-overlay" onClick={() => setLoginModalOpen(false)}>
           <div ref={loginModalRef} className="modal modal-wd" style={loginPos ? { position: "fixed", left: loginPos.left, top: loginPos.top, width: "min(420px, calc(100vw - 32px))", margin: 0 } : { width: "min(420px, calc(100vw - 32px))", margin: 0 }} onClick={(e) => e.stopPropagation()}>
