@@ -1451,9 +1451,10 @@ function LoginSecurity({ saveSettings, settings, setMsg }: {
 }
 
 // ---------------- 备份与恢复卡片（全局设置页） ----------------
-function BackupCard({ settings, saveSettings, setMsg, load }: {
+function BackupCard({ settings, saveSettings, saveSettingsStrict, setMsg, load }: {
   settings: Any;
   saveSettings: (patch: Any) => Promise<void>;
+  saveSettingsStrict: (patch: Any) => Promise<void>;
   setMsg: (s: string) => void;
   load: () => Promise<void>;
 }) {
@@ -1493,6 +1494,7 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
   const wdConfigured = Boolean(settings?.webdav_configured);
 
   const [wdError, setWdError] = useState("");
+  const [wdSaveError, setWdSaveError] = useState("");
   const refreshWdStatus = async () => {
     try {
       const s = await get("/api/backup/webdav/status") as Any;
@@ -1509,15 +1511,20 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
 
   // WebDAV 配置：点按弹窗内非编辑区保存，点弹窗外保存并退出；失焦不再
   // 自动存。密码只有填了新值才提交，掩码/留空保持不变。
-  const saveWd = () => {
+  // saveWd 是严格保存：PUT 失败时抛错，调用方决定是否关闭弹窗
+  // （遮罩点击失败时不关闭并在弹窗内显示错误）；这也让“测试连接 /
+  // 上传到云端”在保存失败时不再拿旧设置继续执行。
+  const saveWd = async () => {
     const patch: Any = {
       webdav_url: (document.getElementById("wd-url") as HTMLInputElement)?.value?.trim() || "",
       webdav_backup_dir: (document.getElementById("wd-dir") as HTMLInputElement)?.value?.trim() || "",
       webdav_username: (document.getElementById("wd-user") as HTMLInputElement)?.value?.trim() || "",
+      auto_backup_enabled: (document.getElementById("ab-enabled") as HTMLInputElement)?.checked ? "1" : "0",
+      auto_backup_time: (document.getElementById("ab-time") as HTMLInputElement)?.value || "02:00",
     };
     const pw = (document.getElementById("wd-pass") as HTMLInputElement)?.value || "";
     if (pw && pw !== SECRET_MASK) patch.webdav_password = pw;
-    return saveSettings(patch);
+    await saveSettingsStrict(patch);
   };
 
   const wdTest = async () => {
@@ -1600,7 +1607,7 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
     <div className="card">
       <div className="row"><h2 style={{ margin: 0 }}>{t("备份与恢复")}</h2>
         <span className="spacer" />
-        <button className="icon-btn blue" title={t("云端备份设置")} onClick={() => { setWdPos({ x: 0, y: 0 }); setShowWdDialog(true); }}><Ico label={t("云端备份设置")}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" /></Ico></button>
+        <button className="icon-btn blue" title={t("云端备份设置")} onClick={() => { setWdPos({ x: 0, y: 0 }); setWdSaveError(""); setShowWdDialog(true); }}><Ico label={t("云端备份设置")}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" /></Ico></button>
       </div>
       <div className="row" style={{ paddingLeft: "2em", marginTop: 12 }}>
         <div className="seg" style={{ marginTop: 0 }}>
@@ -1613,8 +1620,13 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
       </div>
       {fileName && <p className="muted" style={{ paddingLeft: "2em" }}>{t("已选：{name}", { name: fileName })}</p>}
       {showWdDialog && (
-        <div className="modal-overlay" onClick={async () => { if (Date.now() - wdDragEndAt.current < 200) return; await saveWd(); setShowWdDialog(false); }}>
-          <div className="modal modal-wd" onClick={(e) => { e.stopPropagation(); if (Date.now() - wdDragEndAt.current < 200) return; if (isDragHandleTarget(e.target as HTMLElement)) void saveWd(); }} onMouseDown={onWdDragStart} style={{ cursor: "grab", ...((wdPos.x || wdPos.y) ? { transform: `translate(${wdPos.x}px, ${wdPos.y}px)` } : {}) }}>
+        <div className="modal-overlay" onClick={async () => {
+          // 点弹窗外：先保存，成功才退出；保存失败时不关闭，在弹窗内显示错误。
+          if (Date.now() - wdDragEndAt.current < 200) return;
+          try { await saveWd(); setWdSaveError(""); setShowWdDialog(false); }
+          catch (e) { setWdSaveError(String((e as Error).message)); }
+        }}>
+          <div className="modal modal-wd" onClick={(e) => { e.stopPropagation(); if (Date.now() - wdDragEndAt.current < 200) return; if (isDragHandleTarget(e.target as HTMLElement)) void saveWd().then(() => setWdSaveError("")).catch((err) => setWdSaveError(String((err as Error).message))); }} onMouseDown={onWdDragStart} style={{ cursor: "grab", ...((wdPos.x || wdPos.y) ? { transform: `translate(${wdPos.x}px, ${wdPos.y}px)` } : {}) }}>
             <h3 style={{ cursor: "grab", userSelect: "none" }}>{t("云端备份设置")}</h3>
             <div style={{ marginTop: 12 }}>
               <div><label className="req" style={{ paddingLeft: "2em" }}>{t("* 地址")}</label>
@@ -1626,6 +1638,18 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
                 <div style={{ paddingLeft: "2em" }}><input type="password" id="wd-pass" key={String(wdConfigured)} defaultValue={wdConfigured ? SECRET_MASK : ""} placeholder={t("留空保持不变")} style={{ width: "100%", maxWidth: 240 }} onFocus={secretFocus} onBlur={(e) => { secretBlurRestore(e, wdConfigured); }} /></div></div>
               <div style={{ marginTop: 12 }}><label className="req" style={{ paddingLeft: "2em" }}>{t("* 备份目录")}</label>
                 <div style={{ paddingLeft: "2em" }}><input type="text" id="wd-dir" key={String(settings?.webdav_backup_dir || "")} defaultValue={settings?.webdav_backup_dir || ""} style={{ width: "100%" }} /></div></div>
+              <div style={{ marginTop: 16, paddingLeft: "2em" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <input type="checkbox" id="ab-enabled" key={String(settings?.auto_backup_enabled || "0")} defaultChecked={settings?.auto_backup_enabled === "1"} />
+                  {t("自动备份")}
+                </label>
+                <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 8 }}>
+                  <label htmlFor="ab-time">{t("每天")}</label>
+                  <input type="time" id="ab-time" key={String(settings?.auto_backup_time || "02:00")} defaultValue={settings?.auto_backup_time || "02:00"} />
+                  <span>{t("自动上传完整备份到云端")}</span>
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{t("按面板时区执行；建议避开 03:00 数据清理。需先配置上方 WebDAV 地址，否则到点会跳过。")}</div>
+              </div>
             </div>
             <div className="row" style={{ paddingLeft: "2em", marginTop: 16 }}>
               <button className="btn" onClick={wdTest} disabled={busy} title={t("测试连接")}>{t("测试连接")}</button>
@@ -1635,6 +1659,7 @@ function BackupCard({ settings, saveSettings, setMsg, load }: {
             <p className="muted" style={{ paddingLeft: "2em" }}>
               {wdError ? t("云端状态加载失败：{err}", { err: wdError }) : !wdStatus ? t("云端状态未知") : !wdStatus.configured ? t("未配置 WebDAV 地址") : wdStatus.exists ? t("云端已有备份：{size}，{modified}", { size: fmtSize(wdStatus.size ?? 0), modified: wdStatus.modified || "" }) : t("云端暂无备份")}
             </p>
+            {wdSaveError && <p style={{ paddingLeft: "2em", color: "var(--danger, #c0392b)" }}>{t("保存失败：{err}", { err: wdSaveError })}</p>}
             <div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
               <button className="btn ghost" onClick={() => setShowWdDialog(false)} title={t("关闭对话框")}>{t("关闭")}</button>
             </div>
@@ -2155,10 +2180,10 @@ export default function App() {
   // 状态圆点排序按钮：绿/黄/灰/红（Φ14px），选中放大 1.5 倍（21px），与未选中拉开差距才看得出来。
   const StatusSortDots = ({ sort, onToggle }: { sort: SortGroup | null; onToggle: (g: SortGroup) => void }) => (
     <div className="status-sort-dots">
-      {(["green", "yellow", "gray", "red"] as SortGroup[]).map((g) => (
+      {([["green", t("在线")], ["yellow", t("排队")], ["gray", t("离队")], ["red", t("停机")]] as [SortGroup, string][]).map(([g, label]) => (
         <button key={g} type="button" className={`status-dot-btn${sort === g ? " active" : ""}`}
-          style={{ background: dotColor(g) }} title={g === "green" ? t("在线") : g === "yellow" ? t("排队") : g === "gray" ? t("离队") : t("停机")}
-          onClick={() => onToggle(g)} />
+          title={label}
+          onClick={() => onToggle(g)}><span className="status-dot" style={{ background: dotColor(g) }} />{label}</button>
       ))}
     </div>
   );
@@ -2260,6 +2285,14 @@ export default function App() {
 
   const saveSettings = async (patch: Any) => {
     await run(async () => put("/api/settings", patch), t("已保存成功"));
+  };
+
+  // 严格保存：与 saveSettings 同样的 PUT，但失败时抛错（不吞掉），
+  // 供“点弹窗外保存并退出”等必须确认保存成功的场景使用。
+  const saveSettingsStrict = async (patch: Any) => {
+    await put("/api/settings", patch);
+    setMsg(t("已保存成功"));
+    await load();
   };
 
   // 字节数显示：B / KB / MB（数据清理回收量用）
@@ -2773,15 +2806,15 @@ export default function App() {
             </div>
             <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 8px", marginTop: 8 }}>
-                <div>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
-                <div>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>
-                <div>{dotEl("gray")}{t("离队")} <b>{accounts.filter((a) => a.evicted || a.status_label === "离队").length}</b></div>
-                <div>{dotEl("red")}{t("停机")} <b>{accounts.filter((a) => a.status_dot === "red" || a.status_dot === "red_pulse").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("gray")}{t("离队")} <b>{accounts.filter((a) => a.evicted || a.status_label === "离队").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("red")}{t("停机")} <b>{accounts.filter((a) => a.status_dot === "red" || a.status_dot === "red_pulse").length}</b></div>
                 {accounts.some((a) => a.status_label === "未参与") && (
-                  <div>{dotEl("gray")}{t("未参与")} <b>{accounts.filter((a) => a.status_label === "未参与").length}</b></div>
+                  <div style={{ whiteSpace: "nowrap" }}>{dotEl("gray")}{t("未参与")} <b>{accounts.filter((a) => a.status_label === "未参与").length}</b></div>
                 )}
                 {accounts.some((a) => a.status_dot === "green_pulse") && (
-                  <div>{dotEl("green_pulse")}{t("启动中")} <b>{accounts.filter((a) => a.status_dot === "green_pulse").length}</b></div>
+                  <div style={{ whiteSpace: "nowrap" }}>{dotEl("green_pulse")}{t("启动中")} <b>{accounts.filter((a) => a.status_dot === "green_pulse").length}</b></div>
                 )}
               </div>
             </div>
@@ -3249,7 +3282,7 @@ export default function App() {
       {tab === "config" && subTab === "account" && (
         <>
           <LoginSecurity settings={settings} saveSettings={saveSettings} setMsg={setMsg} />
-          <BackupCard settings={settings} saveSettings={saveSettings} setMsg={setMsg} load={load} />
+          <BackupCard settings={settings} saveSettings={saveSettings} saveSettingsStrict={saveSettingsStrict} setMsg={setMsg} load={load} />
         </>
       )}
 

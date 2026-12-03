@@ -20,6 +20,9 @@ services:
       CDT_DATA_DIR: /data
       # 只接受经过反代的请求：直接用 IP:端口打开会被 403。
       CDT_PROXY_ONLY: "1"
+      # OAuth 回调地址默认按请求推导（反代域名 + https），一般不用设置；
+      # 只有当推导结果不对时才显式指定，如 CDT_PUBLIC_ORIGIN: https://cdt.kadi.eu.org
+      # CDT_PUBLIC_ORIGIN: https://cdt.kadi.eu.org
     volumes:
       - /opt/docker/cdt-alicloud_ecs_cdtpanel:/data
       # 在线更新用：面板通过 Docker socket 拉镜像并重建自身容器。

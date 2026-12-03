@@ -5,12 +5,14 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/config"
 	_ "modernc.org/sqlite"
@@ -55,6 +57,16 @@ func NormCleanupTime(v interface{}) string {
 		return strings.TrimSpace(s)
 	}
 	return "03:00"
+}
+
+// NormAutoBackupTime normalises an auto-backup time, falling back to
+// 02:00 (deliberately one hour before the 03:00 daily cleanup).
+func NormAutoBackupTime(v interface{}) string {
+	s, _ := v.(string)
+	if fixedTimeRe.MatchString(strings.TrimSpace(s)) {
+		return strings.TrimSpace(s)
+	}
+	return "02:00"
 }
 
 const schema = `
@@ -102,7 +114,6 @@ CREATE TABLE IF NOT EXISTS domains (
   current_ip TEXT DEFAULT '', fallback_active INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1, group_id INTEGER, created_at INTEGER NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_domains_group_id_unique ON domains(group_id) WHERE group_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL,
@@ -253,7 +264,12 @@ func InitDB(cfg *config.Config) error {
 	// Light migrations (mirrors Python app/db.py init_db): add columns
 	// that may be missing in old DBs. Errors (e.g. duplicate column)
 	// are ignored, exactly like Python's try/except per statement.
+	// H-B1: ALTER TABLE domains ADD COLUMN group_id must come FIRST:
+	// the old Python DB has no group_id column, and the partial
+	// unique index on domains(group_id) below would fail the whole
+	// InitDB with "no such column: group_id" without it.
 	for _, ddl := range []string{
+		`ALTER TABLE domains ADD COLUMN group_id INTEGER`,
 		`ALTER TABLE accounts ADD COLUMN switch_diff_mode TEXT`,
 		`ALTER TABLE accounts ADD COLUMN switch_diff_gb REAL`,
 		`ALTER TABLE accounts ADD COLUMN group_id INTEGER`,
@@ -288,6 +304,23 @@ func InitDB(cfg *config.Config) error {
 		`INSERT OR IGNORE INTO account_groups(account_id, group_id) SELECT id, group_id FROM accounts WHERE group_id IS NOT NULL`,
 	} {
 		_, _ = c.Exec(ddl) // ignore "duplicate column" errors
+	}
+	// H-B1: the partial unique index on domains(group_id) lives here,
+	// AFTER the migrations above (Python: ALTER first, index second),
+	// executed on its own with its error checked — a batch schema
+	// Exec would fail the whole InitDB on an old DB.
+	if _, err := c.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_domains_group_id_unique ON domains(group_id) WHERE group_id IS NOT NULL`); err != nil {
+		return err
+	}
+	// H-B6: dns_records gets a domain_id unique index too, but only
+	// after de-duplicating rows an old DB may have accumulated (the
+	// pre-fix upsert wrote one row per refresh). Keep the oldest row
+	// per domain, matching Python get_dns_record (first row wins).
+	if _, err := c.Exec(`DELETE FROM dns_records WHERE id NOT IN (SELECT MIN(id) FROM dns_records GROUP BY domain_id)`); err != nil {
+		return err
+	}
+	if _, err := c.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_records_domain_id_unique ON dns_records(domain_id)`); err != nil {
+		return err
 	}
 	// Dynamic switch mode: old groups CHECK only allowed
 	// time/load_balance, so an old table must be rebuilt to store
@@ -367,26 +400,42 @@ func GetSettings() (map[string]string, error) {
 
 // SetSettings writes settings (stringified by caller). api_refresh_minutes
 // and check_interval_minutes are kept in sync, like Python.
+// H-B3: the whole multi-key write runs in one transaction, and the
+// input map is copied first (Python: values = dict(values)) so the
+// sync keys never leak into the caller's map (M-B6) and there is no
+// mid-write unlock/relock dance.
 func SetSettings(values map[string]string) (map[string]string, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	if v, ok := values["api_refresh_minutes"]; ok {
-		values["check_interval_minutes"] = v
+	vals := make(map[string]string, len(values))
+	for k, v := range values {
+		vals[k] = v
 	}
-	if v, ok := values["check_interval_minutes"]; ok {
-		if _, has := values["api_refresh_minutes"]; !has {
-			values["api_refresh_minutes"] = v
+	if v, ok := vals["api_refresh_minutes"]; ok {
+		vals["check_interval_minutes"] = v
+	}
+	if v, ok := vals["check_interval_minutes"]; ok {
+		if _, has := vals["api_refresh_minutes"]; !has {
+			vals["api_refresh_minutes"] = v
 		}
 	}
-	for k, v := range values {
-		if _, err := db().Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+	mu.Lock()
+	tx, err := db().Begin()
+	if err != nil {
+		mu.Unlock()
+		return nil, err
+	}
+	for k, v := range vals {
+		if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+			_ = tx.Rollback()
+			mu.Unlock()
 			return nil, err
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		mu.Unlock()
+		return nil, err
+	}
 	mu.Unlock()
-	out, err := GetSettings()
-	mu.Lock()
-	return out, err
+	return GetSettings()
 }
 
 // GetFlag returns a flag value ("") when missing.
@@ -477,7 +526,9 @@ func ListEvents(limit int) ([]Event, error) {
 // ---- cleanup ----
 
 // PruneOldData deletes events older than 90 days (and keeps at most
-// 5000), and traffic samples older than 90 days.
+// 5000), and traffic samples older than 90 days. Both over-limit
+// deletes count toward events_deleted (Python prune_old_data).
+// dns_records is NOT pruned (Python doesn't prune it either, H-B6).
 func PruneOldData(now int64) (map[string]int64, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -487,7 +538,12 @@ func PruneOldData(now int64) (map[string]int64, error) {
 		return nil, err
 	}
 	ev, _ := res.RowsAffected()
-	_, _ = db().Exec(`DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 5000)`)
+	res2, err := db().Exec(`DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 5000)`)
+	if err != nil {
+		return nil, err
+	}
+	over, _ := res2.RowsAffected()
+	ev += over
 	res, err = db().Exec(`DELETE FROM traffic_samples WHERE created_at < ?`, cutoff)
 	if err != nil {
 		return nil, err
@@ -496,15 +552,103 @@ func PruneOldData(now int64) (map[string]int64, error) {
 	return map[string]int64{"events": ev, "traffic_samples": ts}, nil
 }
 
-// RunCleanup prunes, vacuums and checkpoints; returns a summary.
+// RunCleanup prunes, vacuums, checkpoints and removes temp files,
+// mirroring Python app/db.py run_cleanup. It writes flags.cleanup_last
+// (JSON, read by /api/status "上次清理") and a cleanup event, and
+// returns the full Python result shape. ranAt is the display time
+// ("YYYY-MM-DD HH:MM", caller passes it in the configured timezone);
+// empty means local time.
 func RunCleanup(now int64) (map[string]interface{}, error) {
+	return RunCleanupAt(now, "")
+}
+
+func RunCleanupAt(now int64, ranAt string) (map[string]interface{}, error) {
 	pruned, err := PruneOldData(now)
 	if err != nil {
 		return nil, err
 	}
+	dbPath := path
+	sizeBefore := fileSize(dbPath)
 	mu.Lock()
-	defer mu.Unlock()
 	_, _ = db().Exec(`VACUUM`)
-	_, _ = db().Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	return map[string]interface{}{"ok": true, "pruned": pruned, "at": now}, nil
+	var walRow []interface{}
+	if rows, err := db().Query(`PRAGMA wal_checkpoint(TRUNCATE)`); err == nil {
+		if rows.Next() {
+			var busy, logN, ckpt int64
+			if err := rows.Scan(&busy, &logN, &ckpt); err == nil {
+				walRow = []interface{}{busy, logN, ckpt}
+			}
+		}
+		rows.Close()
+	}
+	mu.Unlock()
+	sizeAfter := fileSize(dbPath)
+	wal := map[string]interface{}{"busy": 0, "log": 0, "checkpointed": 0}
+	if len(walRow) == 3 {
+		wal["busy"], wal["log"], wal["checkpointed"] = walRow[0], walRow[1], walRow[2]
+	}
+	// Temp files in the data dir: *.tmp / *.bak / *~ (Python
+	// CLEANUP_TEMP_SUFFIXES). master.key.bak is the master-key
+	// backup and must never be deleted by cleanup.
+	var tmpDeleted []string
+	if dbPath != "" {
+		if entries, err := os.ReadDir(filepath.Dir(dbPath)); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				if name == "master.key.bak" {
+					continue
+				}
+				if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".bak") || strings.HasSuffix(name, "~") {
+					if err := os.Remove(filepath.Join(filepath.Dir(dbPath), name)); err == nil {
+						tmpDeleted = append(tmpDeleted, name)
+					}
+				}
+			}
+		}
+	}
+	if tmpDeleted == nil {
+		tmpDeleted = []string{}
+	}
+	if ranAt == "" {
+		ranAt = time.Now().Format("2006-01-02 15:04")
+		if now != 0 {
+			ranAt = time.Unix(now, 0).Format("2006-01-02 15:04")
+		}
+	}
+	reclaimed := int64(0)
+	if sizeAfter < sizeBefore {
+		reclaimed = sizeBefore - sizeAfter
+	}
+	result := map[string]interface{}{
+		"ran_at":                  ranAt,
+		"events_deleted":          pruned["events"],
+		"traffic_samples_deleted": pruned["traffic_samples"],
+		"temp_files_deleted":      len(tmpDeleted),
+		"temp_files":              tmpDeleted,
+		"db_size_before":          sizeBefore,
+		"db_size_after":           sizeAfter,
+		"db_size_reclaimed":       reclaimed,
+		"wal_checkpoint":          wal,
+	}
+	if b, err := json.Marshal(result); err == nil {
+		_ = SetFlag("cleanup_last", string(b))
+	}
+	_, _ = AddEvent("cleanup", "数据清理完成",
+		fmt.Sprintf("事件 %d 条、流量采样 %d 条、临时文件 %d 个、回收 %d 字节",
+			pruned["events"], pruned["traffic_samples"], len(tmpDeleted), reclaimed),
+		nil, nil, now)
+	return result, nil
+}
+
+func fileSize(p string) int64 {
+	if p == "" {
+		return 0
+	}
+	if st, err := os.Stat(p); err == nil {
+		return st.Size()
+	}
+	return 0
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -23,7 +24,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	if name, _ := data["name"].(string); name == "" {
@@ -41,12 +42,12 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	gid, err := chiInt(r, "gid")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "分组 id 非法")
+		writeValidationErr(w, "分组 id 非法")
 		return
 	}
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	existing, err := db.GetGroup(gid)
@@ -69,7 +70,7 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	gid, err := chiInt(r, "gid")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "分组 id 非法")
+		writeValidationErr(w, "分组 id 非法")
 		return
 	}
 	existing, err := db.GetGroup(gid)
@@ -82,6 +83,10 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := db.DeleteGroup(gid); err != nil {
+		if errors.Is(err, db.ErrGroupHasDomains) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "删除分组失败")
 		return
 	}
@@ -91,7 +96,7 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReorderGroups(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseReorder(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	for i, id := range ids {
@@ -106,7 +111,7 @@ func (s *Server) handleReorderGroups(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBindDomain(w http.ResponseWriter, r *http.Request) {
 	gid, err := chiInt(r, "gid")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "分组 id 非法")
+		writeValidationErr(w, "分组 id 非法")
 		return
 	}
 	g, err := db.GetGroup(gid)
@@ -120,7 +125,7 @@ func (s *Server) handleBindDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	var did int64

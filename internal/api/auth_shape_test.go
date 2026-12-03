@@ -16,10 +16,14 @@ import (
 // fakeAliyun implements AliyunIface with canned region results for
 // shape tests. Unused methods fail loudly instead of panicking.
 type fakeAliyun struct {
-	regions     []aliyun.Region
-	regionsErr  error
-	discover    map[string]interface{}
-	discoverErr error
+	regions          []aliyun.Region
+	regionsErr       error
+	discover         map[string]interface{}
+	discoverErr      error
+	lastStopCharging bool
+	stopErr          error
+	replaceRes       map[string]interface{}
+	replaceErr       error
 }
 
 func (f *fakeAliyun) RefreshAccount(ctx context.Context, a *db.Account) (map[string]interface{}, error) {
@@ -30,8 +34,9 @@ func (f *fakeAliyun) StartInstance(ctx context.Context, a *db.Account) error {
 	return fmt.Errorf("unused")
 }
 
-func (f *fakeAliyun) StopInstance(ctx context.Context, a *db.Account) error {
-	return fmt.Errorf("unused")
+func (f *fakeAliyun) StopInstance(ctx context.Context, a *db.Account, stopCharging bool) error {
+	f.lastStopCharging = stopCharging
+	return f.stopErr
 }
 
 func (f *fakeAliyun) RestartInstance(ctx context.Context, a *db.Account) error {
@@ -39,6 +44,12 @@ func (f *fakeAliyun) RestartInstance(ctx context.Context, a *db.Account) error {
 }
 
 func (f *fakeAliyun) ReplaceEIP(ctx context.Context, a *db.Account) (map[string]interface{}, error) {
+	if f.replaceErr != nil {
+		return nil, f.replaceErr
+	}
+	if f.replaceRes != nil {
+		return f.replaceRes, nil
+	}
 	return nil, fmt.Errorf("unused")
 }
 
@@ -92,6 +103,9 @@ func TestAuthStatusShape(t *testing.T) {
 	s, h := testServer(t)
 
 	// 未配置时：全部为“未设置”值，前端 checkAuth 应进 setup。
+	// site_logo 例外：没上传 logo 时回退到内嵌的默认 logo
+	// （logo/cdt-logo.svg），与 Python _display_logo_path 一致，
+	// 所以 auth/status 直接就是 true。
 	got := authStatus(t, h)
 	if got["admin_configured"] != false {
 		t.Fatalf("admin_configured = %v, 期望 false", got["admin_configured"])
@@ -102,8 +116,8 @@ func TestAuthStatusShape(t *testing.T) {
 	if got["site_name"] != "CDT 面板" {
 		t.Fatalf("site_name = %v, 期望 CDT 面板", got["site_name"])
 	}
-	if got["site_logo"] != false {
-		t.Fatalf("site_logo = %v, 期望 false", got["site_logo"])
+	if got["site_logo"] != true {
+		t.Fatalf("site_logo = %v, 期望 true（默认 logo）", got["site_logo"])
 	}
 	if o := oauthMap(t, got); o["google"] != false || o["github"] != false {
 		t.Fatalf("oauth = %v, 期望 google/github 均为 false", o)

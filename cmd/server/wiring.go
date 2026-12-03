@@ -148,13 +148,14 @@ func (c *cloudAdapter) StartInstance(ctx context.Context, a *db.Account) error {
 	return cl.StartInstance()
 }
 
-// StopInstance implements api.AliyunIface (plain stop, KeepCharging).
-func (c *cloudAdapter) StopInstance(ctx context.Context, a *db.Account) error {
+// StopInstance implements api.AliyunIface: stopCharging selects
+// StopCharging (default, Python stop_account) vs KeepCharging.
+func (c *cloudAdapter) StopInstance(ctx context.Context, a *db.Account, stopCharging bool) error {
 	cl, err := c.clientFor(*a)
 	if err != nil {
 		return err
 	}
-	return cl.StopInstance(false)
+	return cl.StopInstance(stopCharging)
 }
 
 // RestartInstance implements api.AliyunIface.
@@ -166,68 +167,202 @@ func (c *cloudAdapter) RestartInstance(ctx context.Context, a *db.Account) error
 	return cl.RebootInstance()
 }
 
-// ReplaceEIP implements api.AliyunIface: allocate a new EIP, swap it in,
-// move the shared bandwidth package, release the old one. On failure
-// after unbinding, the old EIP is re-associated (rollback).
+// ReplaceEIP implements api.AliyunIface, mirroring Python
+// app/api.py replace_eip exactly:
+//
+//	① allocate a new EIP -> ② unassociate the old one -> wait ->
+//	③ associate the new one -> ④ match the old bandwidth ->
+//	⑤ refresh the instance IP and verify it is the new IP, then
+//	switch DNS to the new IP (any failure here rolls back) ->
+//	⑤b move the shared bandwidth package (warn only) ->
+//	⑥ release the old EIP (warn only, DNS has already moved).
+//
+// Any failure after step ① rolls back (release the new EIP, re-bind
+// the old one if it was unbound) and is reported as 400 with an
+// error event + eip_replace notification; success records an info
+// event + notification. The old EIP is only released at step ⑥.
 func (c *cloudAdapter) ReplaceEIP(ctx context.Context, a *db.Account) (map[string]interface{}, error) {
 	cl, err := c.clientFor(*a)
 	if err != nil {
 		return nil, err
 	}
+	if aliyun.IsSWASInstanceID(a.InstanceID) {
+		return nil, fmt.Errorf("轻量应用服务器没有 EIP，不能更换 EIP")
+	}
 	old, err := cl.DescribeEIPForInstance()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("查询当前 EIP 失败：%w", err)
 	}
-	if old == nil {
-		return nil, fmt.Errorf("该实例未绑定 EIP（轻量服务器不支持换 EIP）")
+	if old == nil || old.AllocationID == "" || old.IP == "" {
+		return nil, fmt.Errorf("该实例当前未绑定 EIP，不能更换 EIP")
 	}
-	oldIP := old.IP
-	alloc, err := cl.AllocateEIP(0)
-	if err != nil {
-		return nil, fmt.Errorf("申请新 EIP 失败：%w", err)
-	}
-	rollback := func() {
-		_ = cl.AssociateEIP(old.AllocationID, a.InstanceID)
-		_ = cl.ReleaseEIP(alloc.AllocationID)
-	}
-	if err := cl.UnassociateEIP(old.AllocationID, a.InstanceID); err != nil {
-		_ = cl.ReleaseEIP(alloc.AllocationID)
-		return nil, fmt.Errorf("解绑旧 EIP 失败：%w", err)
-	}
-	if err := cl.WaitEIPUnassociated(0); err != nil {
-		rollback()
-		return nil, fmt.Errorf("等待旧 EIP 解绑超时：%w", err)
-	}
-	if err := cl.AssociateEIP(alloc.AllocationID, a.InstanceID); err != nil {
-		rollback()
-		return nil, fmt.Errorf("绑定新 EIP 失败：%w", err)
-	}
+	oldIP, oldAlloc := old.IP, old.AllocationID
+	oldBW := 0
 	if old.Bandwidth != nil {
-		_ = cl.SetEIPBandwidth(alloc.AllocationID, *old.Bandwidth)
+		oldBW = *old.Bandwidth
 	}
-	if old.BandwidthPackageID != nil && *old.BandwidthPackageID != "" {
-		_ = cl.RemoveEIPFromBandwidthPackage(*old.BandwidthPackageID, old.AllocationID)
-		_ = cl.AddEIPToBandwidthPackage(*old.BandwidthPackageID, alloc.AllocationID)
+	oldPkg := ""
+	if old.BandwidthPackageID != nil {
+		oldPkg = *old.BandwidthPackageID
 	}
-	_ = cl.ReleaseEIP(old.AllocationID)
-	_, _ = db.UpdateAccount(a.ID, map[string]interface{}{"public_ip": alloc.IP})
-	// Switch DNS for domains currently pointing at this account.
-	var dnsDomains []string
-	if c.dns != nil {
-		domains, _ := db.ListDomains()
-		for _, d := range domains {
-			if d.CurrentAccountID != nil && *d.CurrentAccountID == a.ID {
-				view := engine.DomainView{ID: d.ID, Name: d.Name, Zone: d.Zone, RecordType: d.RecordType, TTL: int(d.TTL), Proxied: d.Proxied == 1}
-				if _, err := c.dns.SetRecord(&view, alloc.IP); err == nil {
-					dnsDomains = append(dnsDomains, d.Name)
-				}
-			}
+	// ① 申请新 EIP（失败则旧 IP 一点没动）。
+	alloc, err := cl.AllocateEIP(oldBW)
+	if err != nil {
+		return nil, fmt.Errorf("申请新 EIP 失败：%w（旧 IP 未动）", err)
+	}
+	newIP, newAlloc := alloc.IP, alloc.AllocationID
+	var oldUnassociated, newAssociated bool
+	fail := func(stepErr error) (map[string]interface{}, error) {
+		note := c.rollbackReplaceEIP(cl, a.InstanceID, oldAlloc, oldIP, newAlloc, oldUnassociated, newAssociated)
+		// Re-refresh so the stored IP matches the instance's real IP.
+		_, _ = c.RefreshAccount(ctx, a)
+		detail := fmt.Sprintf("%s 更换 EIP 失败：%s；%s", a.Name, stepErr, note)
+		_, _ = db.AddEvent("error", "更换 EIP 失败", detail, &a.ID, nil, time.Now().Unix())
+		st, _ := db.GetSettings()
+		(&notify.Notifier{Settings: st}).Send("eip_replace", "更换 EIP 失败", detail, false)
+		return nil, fmt.Errorf("更换 EIP 失败：%s；%s", stepErr, note)
+	}
+	// ② 解绑旧 EIP，等解绑真正生效再绑新 EIP。
+	if err := cl.UnassociateEIP(oldAlloc, a.InstanceID); err != nil {
+		return fail(fmt.Errorf("解绑旧 EIP 失败：%w", err))
+	}
+	oldUnassociated = true
+	if err := cl.WaitEIPUnassociated(0); err != nil {
+		return fail(fmt.Errorf("等待旧 EIP 解绑超时：%w", err))
+	}
+	// ③ 绑定新 EIP。
+	if err := cl.AssociateEIP(newAlloc, a.InstanceID); err != nil {
+		return fail(fmt.Errorf("绑定新 EIP 失败：%w", err))
+	}
+	newAssociated = true
+	// ④ 带宽与旧 EIP 一致（查不到旧带宽时跳过）。
+	if oldBW > 0 {
+		if err := cl.SetEIPBandwidth(newAlloc, oldBW); err != nil {
+			return fail(fmt.Errorf("设置新 EIP 带宽失败：%w", err))
 		}
 	}
+	// ⑤ 刷新实例 IP 并校验库里 IP 确为新 IP，再把 DNS 指向新 IP。
+	refreshed, err := c.RefreshAccount(ctx, a)
+	if err != nil {
+		return fail(fmt.Errorf("刷新实例 IP 失败：%w", err))
+	}
+	pubIP, _ := refreshed["public_ip"].(string)
+	if pubIP != newIP {
+		return fail(fmt.Errorf("刷新后实例 IP 仍为 %s，不是新 EIP %s", emptyOr(pubIP, "空"), newIP))
+	}
+	dnsDomains, err := c.refreshDNSForAccount(a.ID, newIP)
+	if err != nil {
+		return fail(err)
+	}
+	// ⑤b 共享带宽包：旧 EIP 移出包、新 EIP 加入包。DNS 已切走，失败
+	// 只告警不回滚。
+	var warnings []string
+	pkgNote := ""
+	if oldPkg != "" {
+		if err := cl.RemoveEIPFromBandwidthPackage(oldPkg, oldAlloc); err != nil {
+			warnings = append(warnings, fmt.Sprintf("旧 EIP 移出共享带宽包失败（%s），请手动移出", aliyun.BriefError(err)))
+		}
+		if err := cl.AddEIPToBandwidthPackage(oldPkg, newAlloc); err != nil {
+			warnings = append(warnings, fmt.Sprintf("新 EIP 加入共享带宽包失败（%s），请手动加入", aliyun.BriefError(err)))
+		} else {
+			pkgNote = fmt.Sprintf("；新 EIP 已加入共享带宽包 %s", oldPkg)
+		}
+	}
+	// ⑥ 释放旧 EIP（DNS 已切走；失败只告警，不推翻已成功的结果）。
+	if err := cl.ReleaseEIP(oldAlloc); err != nil {
+		warnings = append(warnings, fmt.Sprintf("旧 EIP %s 释放失败（%s），请手动释放", oldIP, aliyun.BriefError(err)))
+	}
+	warning := strings.Join(warnings, "；")
+	warnSuffix := ""
+	if warning != "" {
+		warnSuffix = "；" + warning
+	}
+	_, _ = db.AddEvent("info", "更换 EIP",
+		fmt.Sprintf("%s EIP 已更换：%s → %s%s%s", a.Name, oldIP, newIP, pkgNote, warnSuffix),
+		&a.ID, nil, time.Now().Unix())
+	st, _ := db.GetSettings()
+	dnsNote := ""
+	if len(dnsDomains) > 0 {
+		dnsNote = fmt.Sprintf("；DNS 已切：%s", strings.Join(dnsDomains, ", "))
+	}
+	(&notify.Notifier{Settings: st}).Send("eip_replace", "EIP 已更换",
+		fmt.Sprintf("%s EIP 已更换：%s → %s%s%s%s", a.Name, oldIP, newIP, dnsNote, pkgNote, warnSuffix), false)
 	return map[string]interface{}{
-		"old_ip": oldIP, "new_ip": alloc.IP,
-		"dns_domains": dnsDomains,
+		"old_ip": oldIP, "new_ip": newIP,
+		"dns_domains": dnsDomains, "warning": warning,
 	}, nil
+}
+
+// rollbackReplaceEIP mirrors Python _rollback_replace_eip: the new EIP
+// is always released (it must not sit idle consuming quota); the old
+// EIP is re-bound only if it was actually unbound, and never released
+// mid-flow. Returns the Chinese status note for the user.
+func (c *cloudAdapter) rollbackReplaceEIP(cl *aliyun.AliyunClient, iid, oldAlloc, oldIP, newAlloc string, oldUnassociated, newAssociated bool) string {
+	var notes []string
+	if newAssociated {
+		if err := cl.UnassociateEIP(newAlloc, iid); err != nil {
+			notes = append(notes, "新 EIP 解绑失败")
+		} else {
+			notes = append(notes, "新 EIP 已解绑")
+			// Wait for the unbind to take effect before releasing
+			// and re-binding; a timeout here does not stop recovery.
+			_ = cl.WaitEIPUnassociated(0)
+		}
+	}
+	if err := cl.ReleaseEIP(newAlloc); err != nil {
+		notes = append(notes, "新 EIP 释放失败，请到阿里云控制台手动释放")
+	} else {
+		notes = append(notes, "新 EIP 已释放")
+	}
+	if oldUnassociated {
+		if err := cl.AssociateEIP(oldAlloc, iid); err != nil {
+			notes = append(notes, fmt.Sprintf("旧 EIP %s 未释放但已解绑，实例当前无公网 IP，请手动处理", oldIP))
+		} else {
+			notes = append(notes, fmt.Sprintf("旧 EIP %s 已重新绑回，实例恢复使用旧 IP", oldIP))
+		}
+	} else {
+		notes = append(notes, fmt.Sprintf("旧 EIP %s 未动，实例仍使用旧 IP", oldIP))
+	}
+	return strings.Join(notes, "；")
+}
+
+// refreshDNSForAccount mirrors Python _refresh_dns_for_account: only
+// domains currently served by this account are moved; a domain whose
+// current IP is already the new one counts as done; after set_record
+// the cached dns_records row must show the new IP, otherwise the whole
+// replacement fails (and rolls back).
+func (c *cloudAdapter) refreshDNSForAccount(aid int64, newIP string) ([]string, error) {
+	done := []string{}
+	domains, _ := db.ListDomains()
+	for _, d := range domains {
+		if d.CurrentAccountID == nil || *d.CurrentAccountID != aid {
+			continue
+		}
+		if d.CurrentIP == newIP {
+			done = append(done, d.Name)
+			continue
+		}
+		if c.dns == nil {
+			return nil, fmt.Errorf("DNS 同步失败：%s 未指向新 IP %s", d.Name, newIP)
+		}
+		view := engine.DomainView{ID: d.ID, Name: d.Name, Zone: d.Zone, RecordType: d.RecordType, TTL: int(d.TTL), Proxied: d.Proxied == 1}
+		if _, err := c.dns.SetRecord(&view, newIP); err != nil {
+			return nil, fmt.Errorf("DNS 同步失败：%s 未指向新 IP %s", d.Name, newIP)
+		}
+		rec, rerr := db.GetDNSRecord(d.ID)
+		if rerr != nil || rec == nil || rec.IP != newIP {
+			return nil, fmt.Errorf("DNS 同步失败：%s 未指向新 IP %s", d.Name, newIP)
+		}
+		done = append(done, d.Name)
+	}
+	return done, nil
+}
+
+func emptyOr(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
 }
 
 // ListRegions implements api.AliyunIface. Without credentials the live
@@ -491,7 +626,12 @@ func (o botOps) ReplaceEIP(accountID int64) (bot.EIPResult, error) {
 	}
 	oldIP, _ := res["old_ip"].(string)
 	newIP, _ := res["new_ip"].(string)
-	return bot.EIPResult{OldIP: oldIP, NewIP: newIP}, nil
+	warning, _ := res["warning"].(string)
+	var dnsDomains []string
+	if arr, ok := res["dns_domains"].([]string); ok {
+		dnsDomains = arr
+	}
+	return bot.EIPResult{OldIP: oldIP, NewIP: newIP, DNSDomains: dnsDomains, Warning: warning}, nil
 }
 
 func (o botOps) UpdateAccount(accountID int64, data map[string]interface{}) error {

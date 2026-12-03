@@ -66,30 +66,61 @@ func stringifySetting(v interface{}) string {
 	}
 }
 
+// oauthBound mirrors Python _oauth_bound without mutating: bound when
+// the per-provider flag is set, or when the legacy single flag carries
+// this provider's "provider:sub" prefix (migration itself happens on
+// the OAuth callback path, H-C3).
+func oauthBound(provider string) bool {
+	if db.GetFlag("admin_oauth_identity:"+provider) != "" {
+		return true
+	}
+	if legacy := db.GetFlag("admin_oauth_identity"); strings.HasPrefix(legacy, provider+":") && len(legacy) > len(provider)+1 {
+		return true
+	}
+	return false
+}
+
+// settingsView builds the GET/PUT /api/settings response: desensitized
+// settings plus the *_configured/*_bound booleans the settings page
+// reads (H-A5, Python app/api.py get_settings) and master_key.
+func (s *Server) settingsView(st map[string]string) map[string]interface{} {
+	out := make(map[string]interface{}, len(st)+10)
+	for k, v := range desensitizeSettings(st) {
+		out[k] = v
+	}
+	out["cloudflare_configured"] = strings.TrimSpace(st["cloudflare_token"]) != ""
+	out["email_configured"] = strings.TrimSpace(st["email_password"]) != ""
+	out["telegram_configured"] = strings.TrimSpace(st["telegram_token"]) != ""
+	// webdav_configured: the backup dialog's password mask reads this
+	// (the Python-era frontend reads it too, but neither backend
+	// returned it, so the mask never showed).
+	out["webdav_configured"] = strings.TrimSpace(st["webdav_url"]) != ""
+	out["google_oauth_configured"] = s.oauthConfigured(st, "google")
+	out["github_oauth_configured"] = s.oauthConfigured(st, "github")
+	out["google_oauth_bound"] = oauthBound("google")
+	out["github_oauth_bound"] = oauthBound("github")
+	mk := map[string]string{"status": "ok", "detail": ""}
+	if s.MasterKey != nil {
+		mk = s.MasterKey.Status()
+	}
+	out["master_key"] = mk
+	out["site_logo_default"] = s.siteLogoDefault()
+	return out
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.settingsMap()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取设置失败")
 		return
 	}
-	// Python GET /api/settings also carries master_key {status, detail}
-	// (N9); the Go booleans are not part of the Python shape.
-	out := make(map[string]interface{}, len(st)+2)
-	for k, v := range desensitizeSettings(st) {
-		out[k] = v
-	}
-	mk := map[string]string{"status": "ok", "detail": ""}
-	if s.MasterKey != nil {
-		mk = s.MasterKey.Status()
-	}
-	out["master_key"] = mk
-	writeOK(w, out)
+	writeOK(w, s.settingsView(st))
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	raw, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	// H1: validate fixed_switch_time; empty / null is legal.
@@ -100,6 +131,18 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		raw["fixed_switch_time"] = nv
+	}
+	// Auto-backup time (new feature): HH:MM, empty means the 02:00 default.
+	if v, ok := raw["auto_backup_time"]; ok {
+		nv, err := db.NormFixedSwitchTime(v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "auto_backup_time 非法，需为 HH:MM")
+			return
+		}
+		if nv == "" {
+			nv = "02:00"
+		}
+		raw["auto_backup_time"] = nv
 	}
 	values := make(map[string]string, len(raw))
 	for k, v := range raw {
@@ -122,7 +165,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取设置失败")
 		return
 	}
-	writeOK(w, desensitizeSettings(st))
+	writeOK(w, s.settingsView(st))
 }
 
 // ---- logo ----
@@ -168,13 +211,31 @@ func (s *Server) logoFile() (string, string) {
 }
 
 func (s *Server) handleGetLogo(w http.ResponseWriter, r *http.Request) {
-	p, ct := s.logoFile()
-	if p == "" {
-		writeErr(w, http.StatusNotFound, "未设置 Logo")
+	if p, ct := s.logoFile(); p != "" {
+		w.Header().Set("Content-Type", ct)
+		http.ServeFile(w, r, p)
 		return
 	}
-	w.Header().Set("Content-Type", ct)
-	http.ServeFile(w, r, p)
+	// No uploaded logo: fall back to the embedded default logo
+	// (Python: DEFAULT_LOGO logo/cdt-logo.svg) instead of 404, so a
+	// fresh deployment shows a logo without an upload.
+	if len(defaultLogoSVG) > 0 {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write(defaultLogoSVG)
+		return
+	}
+	writeErr(w, http.StatusNotFound, "未设置 Logo")
+}
+
+// siteLogoDefault mirrors Python get_settings: true only when no logo
+// was uploaded but the embedded default logo exists. The frontend
+// uses it to decide whether to show the default logo; the delete
+// button only looks at the uploaded site_logo setting.
+func (s *Server) siteLogoDefault() bool {
+	if p, _ := s.logoFile(); p != "" {
+		return false
+	}
+	return len(defaultLogoSVG) > 0
 }
 
 func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request) {
@@ -234,26 +295,36 @@ func (s *Server) handleDeleteLogo(w http.ResponseWriter, r *http.Request) {
 // ---- timezones / status ----
 
 // timezones is the fixed 15-zone list served by GET /api/timezones.
+// Shape mirrors Python app/api.py TIMEZONES + list_timezones:
+// {"current": <configured tz or Asia/Shanghai>, "timezones":
+// [{"value", "label": Chinese}]} — the frontend renders
+// <option value={tz.value}> so "id" would leave every value undefined.
 var timezones = []map[string]string{
-	{"id": "Asia/Shanghai", "label": "Asia/Shanghai (UTC+08:00)"},
-	{"id": "Asia/Hong_Kong", "label": "Asia/Hong_Kong (UTC+08:00)"},
-	{"id": "Asia/Taipei", "label": "Asia/Taipei (UTC+08:00)"},
-	{"id": "Asia/Tokyo", "label": "Asia/Tokyo (UTC+09:00)"},
-	{"id": "Asia/Seoul", "label": "Asia/Seoul (UTC+09:00)"},
-	{"id": "Asia/Singapore", "label": "Asia/Singapore (UTC+08:00)"},
-	{"id": "UTC", "label": "UTC (UTC+00:00)"},
-	{"id": "Europe/London", "label": "Europe/London (UTC+00:00/+01:00)"},
-	{"id": "Europe/Berlin", "label": "Europe/Berlin (UTC+01:00/+02:00)"},
-	{"id": "Europe/Paris", "label": "Europe/Paris (UTC+01:00/+02:00)"},
-	{"id": "America/New_York", "label": "America/New_York (UTC-05:00/-04:00)"},
-	{"id": "America/Chicago", "label": "America/Chicago (UTC-06:00/-05:00)"},
-	{"id": "America/Denver", "label": "America/Denver (UTC-07:00/-06:00)"},
-	{"id": "America/Los_Angeles", "label": "America/Los_Angeles (UTC-08:00/-07:00)"},
-	{"id": "Australia/Sydney", "label": "Australia/Sydney (UTC+10:00/+11:00)"},
+	{"value": "Asia/Shanghai", "label": "上海 Asia/Shanghai"},
+	{"value": "Asia/Hong_Kong", "label": "香港 Asia/Hong_Kong"},
+	{"value": "Asia/Taipei", "label": "台北 Asia/Taipei"},
+	{"value": "Asia/Singapore", "label": "新加坡 Asia/Singapore"},
+	{"value": "Asia/Tokyo", "label": "东京 Asia/Tokyo"},
+	{"value": "Asia/Seoul", "label": "首尔 Asia/Seoul"},
+	{"value": "UTC", "label": "UTC 协调世界时"},
+	{"value": "Europe/London", "label": "伦敦 Europe/London"},
+	{"value": "Europe/Berlin", "label": "柏林 Europe/Berlin"},
+	{"value": "Europe/Paris", "label": "巴黎 Europe/Paris"},
+	{"value": "America/New_York", "label": "纽约 America/New_York"},
+	{"value": "America/Chicago", "label": "芝加哥 America/Chicago"},
+	{"value": "America/Denver", "label": "丹佛 America/Denver"},
+	{"value": "America/Los_Angeles", "label": "洛杉矶 America/Los_Angeles"},
+	{"value": "Australia/Sydney", "label": "悉尼 Australia/Sydney"},
 }
 
 func (s *Server) handleTimezones(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, map[string]interface{}{"timezones": timezones})
+	current := "Asia/Shanghai"
+	if st, err := s.settingsMap(); err == nil {
+		if tz := strings.TrimSpace(st["timezone"]); tz != "" {
+			current = tz
+		}
+	}
+	writeOK(w, map[string]interface{}{"current": current, "timezones": timezones})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

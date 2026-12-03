@@ -21,7 +21,7 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	if name, _ := data["name"].(string); name == "" {
@@ -39,7 +39,7 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 	did, err := chiInt(r, "did")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "域名 id 非法")
+		writeValidationErr(w, "域名 id 非法")
 		return
 	}
 	existing, err := db.GetDomain(did)
@@ -53,7 +53,7 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	d, err := db.UpdateDomain(did, data)
@@ -67,7 +67,7 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 	did, err := chiInt(r, "did")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "域名 id 非法")
+		writeValidationErr(w, "域名 id 非法")
 		return
 	}
 	existing, err := db.GetDomain(did)
@@ -89,7 +89,7 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReorderDomains(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseReorder(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	for i, id := range ids {
