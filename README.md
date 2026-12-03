@@ -10,7 +10,7 @@ Alicloud_ECS_CDTPanel 是一个面向阿里云 ECS + CDT（云数据传输）用
 - 面板实时监控每台实例的流量用量、费用和在线状态，按分组把域名解析到当前剩余流量最多的实例；
 - 实例流量接近上限时自动踢出分配池、切换 DNS，实例停机时自动拉起，全部无人可用时切到备用地址。
 
-技术栈：单进程 Python / FastAPI + SQLite（WAL），前端 React 18 + TypeScript + Vite，Docker 一键部署。数据存在 `cdt.db`，AccessKey Secret 用 `master.key` 加密保存，两者必须一起备份。
+技术栈：单进程 Go + SQLite（WAL），前端 React 18 + TypeScript + Vite，Docker 一键部署。数据存在 `cdt.db`，AccessKey Secret 用 `master.key` 加密保存，两者必须一起备份。
 
 ## 部署方式
 
@@ -99,15 +99,14 @@ server {
 }
 ```
 
-注意：转发头必须透传，否则面板会把请求当成直访而 403。想再严一点，可以在服务器防火墙上只放行反代服务器的 IP 访问 1999 端口。本地直接跑（`python -m app.main`）默认不开这个限制。
+注意：转发头必须透传，否则面板会把请求当成直访而 403。想再严一点，可以在服务器防火墙上只放行反代服务器的 IP 访问 1999 端口。本地直接跑（`./cdt-server`）默认不开这个限制。
 
 ### 本地运行
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m app.main            # 监听 0.0.0.0:1999，数据在 ./data
-# 改端口：CDT_LISTEN_PORT=8888 python -m app.main
+go build -o cdt-server ./cmd/server
+CDT_DATA_DIR=./data ./cdt-server   # 监听 0.0.0.0:1999，数据在 ./data
+# 改端口：CDT_LISTEN_PORT=8888 CDT_DATA_DIR=./data ./cdt-server
 ```
 
 首次访问先设置管理员账号和密码（至少 6 位）。`./data/cdt.db` + `./data/master.key` 必须一起备份，丢了 `master.key`，已加密的 AccessKey Secret 无法解密。
@@ -125,7 +124,7 @@ python -m app.main            # 监听 0.0.0.0:1999，数据在 ./data
 - **实例参数设置**：每台实例可跟随系统或自定义月度流量额度与保护阈值，也可单独覆盖 API 刷新时间；自定义数值有校验（额度 > 0 G，阈值 0 < % ≤ 100）。
 - **账号与域名管理**：多阿里云账号（AccessKey 加密存储）、多域名；实例支持拖拽排序、改名（1–64 字符，同分组内不重名）、单台刷新 / 启动 / 重启 / 停机；状态点全站统一（绿在线、黄排队、灰跳出/未参与、红停机/离线，闪烁绿启动中、闪烁红停止中）。
 - **界面**：父项字体统一 16px、子项字体统一 14px（父项比子项大一号），子项相对父项缩进 2 字符；父项只留卡片标题与全局设置的运行模式、API 刷新时间（分组卡片里组名称是唯一的父项，全部标签与小标题都是子项）；全部按钮（含顶部导航、设置子标签、设置 ⚙ 与删除图标）悬停时放大 1.08 倍；页眉增高（logo 48px、标题 32px）；页脚固定在视口底部，不跟随页面滚动，内容为“AlicloudECS_CDT © 2026 | v1.0.0”+ 项目地址 + TG（@AliLang_AgentBot）；两张列表的流量值不换行，“/”前已用量加粗；域名管理页“+ 添加域名”按钮在域名卡片右下角；登录窗口：用户名/密码框内带左侧图标（人像/锁），登录按钮与第三方登录之间有“或使用以下方式登录”分隔线，标题只留站点名（26px）。
-- **登录与安全**：管理员密码登录（失败 5 次锁定 15 分钟）、WebAuthn 指纹登录、Google / GitHub OAuth 登录，会话有效期 14 天；备份与恢复（本地 JSON 导出、WebDAV 云端备份，含加密主密钥）；每天 03:00 自动清理 90 天前的日志与流量采样并做 VACUUM。
+- **登录与安全**：管理员密码登录（失败 5 次锁定 15 分钟）、WebAuthn 指纹登录（暂为 501 桩，待接入，见下）、Google / GitHub OAuth 登录，会话有效期 14 天；备份与恢复（本地 JSON 导出、WebDAV 云端备份，含加密主密钥）；每天 03:00 自动清理 90 天前的日志与流量采样并做 VACUUM。
 - **在线更新**：面板每小时查一次 GitHub 最新发布版本，有新版本时页眉出现铃铛（在语言切换前面，无消息不显示），点开看当前/最新版本与最新提交信息，点“立即更新”即拉取最新镜像并按当前容器配置原样重建、重启。更新走 Docker socket（compose 里已挂 `/var/run/docker.sock`）；首次启用须手动 `docker compose pull && docker compose up -d` 一次，之后才能在线更新。没有 socket 时面板会提示手动命令，不假装更新成功。安全提示：socket 挂载意味着容器一旦被攻破就能控制宿主机 Docker，这是为保留在线更新而主动保留的，仅限受信环境使用。主题风格改到页眉调色板图标下拉（退出按钮前面），主题设置卡片已删除。
 
 ### 所需权限
@@ -222,16 +221,16 @@ DNS 切换不走阿里云：Cloudflare API Token 要有对应 Zone 的 DNS 编�
 - [<img src="https://github.com/gugetang.png" height="28" style="border-radius:50%" alt="Alilang"> Alilang](https://github.com/gugetang)
 - [<img src="docs/assets/muse-ai-logo.jpg" height="28" alt="Muse AI"> Muse AI](https://www.muse.ai)
 
-## Go 后端（go-backend 分支，实验性）
+## Go 后端（纯 Go 版，唯一后端）
 
-本分支在保留 Python 后端（`app/`）的同时，提供一套 Go 重写的后端，API、数据库、`master.key` 与 Python 版完全兼容，旧数据可直接用。详细说明见 [docs/go-backend.md](docs/go-backend.md)。
+本项目后端已完全用 Go 重写，Python 版（`app/`、`tests/`、`requirements.txt`）已删除，不再保留。前端 React 不变，API、数据库、`master.key` 与 Python 版完全兼容，旧数据目录（`cdt.db` + `master.key`）可直接沿用，无需迁移。详细说明见 [docs/go-backend.md](docs/go-backend.md)。
 
 ### 构建 / 运行
 
 ```bash
 go build ./...            # 编译全部
 go vet ./...              # 静态检查
-go test ./...             # 89 个测试
+go test ./...             # 100 个测试
 go build -o cdt-server ./cmd/server
 CDT_DATA_DIR=/data CDT_LISTEN_PORT=1999 ./cdt-server
 # CDT_NO_SCHEDULER=1  # 只跑 API，不启动调度与机器人
@@ -247,5 +246,5 @@ docker build -t cdt-go .
 
 ### 状态
 
-- 2026-12-03：12 个模块全部移植完成，可编译、可启动、测试 89/89 通过；WebAuthn 暂为 501 桩。
-- 未在真实 Python 数据库上做过端到端验证：部署前请先在备份的数据目录上跑一次，确认旧 AK 能解密、账户/流量/域名与 Python 版一致。
+- 2026-12-03：纯 Go 版完成，100 个测试通过；N1/N4/N5 返回形状、#5（`GetSettings` 叠加默认值）、#6（旧库完整迁移）、#7（建账户写 `account_groups` 加校验）、N9（`secret_invalid` / `master_key` 形状）已修；数据库互通已在 /tmp 测试数据上实测通过（Python 生成的库 Go 能解密、反向亦可，H3 四场景全过）。
+- 未完成：Dockerfile 未在本机实际构建（无 Docker）；阿里云缺 `RegionId`、停机 `Force` vs `ForceStop`、`InstanceIds` 格式仍需测试 AK 验证；WebAuthn 暂为 501 桩；真前端浏览器验证未做。合并前见 PR #84。

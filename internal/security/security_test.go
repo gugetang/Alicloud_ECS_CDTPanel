@@ -90,6 +90,45 @@ func TestMasterKeyCorruptNoBackupRotatesAndStarts(t *testing.T) {
 	}
 }
 
+func TestMasterKeyStatus(t *testing.T) {
+	dir := t.TempDir()
+	mk := NewMasterKey(filepath.Join(dir, "master.key"))
+	if _, err := mk.Get(); err != nil {
+		t.Fatal(err)
+	}
+	if st := mk.Status(); st["status"] != "ok" || st["detail"] != "" {
+		t.Fatalf("fresh status = %v", st)
+	}
+	// Corrupt main key with no valid backup: regenerated.
+	os.WriteFile(filepath.Join(dir, "master.key"), []byte("short"), 0600)
+	os.Remove(filepath.Join(dir, "master.key.bak"))
+	mk2 := NewMasterKey(filepath.Join(dir, "master.key"))
+	if _, err := mk2.Get(); err != nil {
+		t.Fatal(err)
+	}
+	st := mk2.Status()
+	if st["status"] != "regenerated" {
+		t.Fatalf("rotated status = %v", st)
+	}
+	if st["detail"] == "" {
+		t.Fatalf("regenerated detail must not be empty")
+	}
+	// Corrupt main key with a valid backup: restored_from_backup.
+	dir3 := t.TempDir()
+	mk3 := NewMasterKey(filepath.Join(dir3, "master.key"))
+	if _, err := mk3.Get(); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir3, "master.key"), []byte("short"), 0600)
+	mk4 := NewMasterKey(filepath.Join(dir3, "master.key"))
+	if _, err := mk4.Get(); err != nil {
+		t.Fatal(err)
+	}
+	if st := mk4.Status(); st["status"] != "restored_from_backup" {
+		t.Fatalf("restored status = %v", st)
+	}
+}
+
 func TestPasswordRoundtrip(t *testing.T) {
 	h, err := HashPassword("correct-horse")
 	if err != nil {

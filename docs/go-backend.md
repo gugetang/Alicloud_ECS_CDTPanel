@@ -2,7 +2,7 @@
 
 > 状态：2026-12-03，核心骨架 + 全部 12 个模块已移植完成，可编译、可启动、测试全过。
 > 分支：`go-backend`（基于 main `81e69c73`，即 PR #83 合并后的主线）。
-> Python `app/` 在本分支上**原样保留**，Go 与 Python 并存；Go 跑通并经用户确认前不删除 Python。
+> 本分支已是**纯 Go 版**：Python 后端（`app/`、`tests/`、`requirements.txt`）已删除，Go 是唯一后端；前端 React 不变，API/数据库/`master.key` 与 Python 版兼容，旧数据目录可直接沿用。
 
 ## 选型
 
@@ -59,7 +59,7 @@ Dockerfile             多阶段构建：Go 单二进制 + node 前端 + debian 
 
 | 项 | 状态 |
 |---|---|
-| SQLite 表结构 | 不变：11 张表、字段、默认值与 Python `db.py` 一致；`InitDB` 只在缺表时建表，不改已有库 |
+| SQLite 表结构 | 不变：11 张表、字段、默认值与 Python 版一致；`InitDB` 对旧库做完整迁移（补列、回填 `account_groups`、重建 groups 表、NULL 规范化），与 Python `init_db` 一致；`GetSettings` 叠加默认值 |
 | master.key 格式 | 不变：`DATA_DIR/master.key`，32 字节原始密钥，0600 权限 |
 | 加密格式 | 不变：`aesgcm$` + base64(nonce 12B + 密文 + GCM tag 16B)；非 `aesgcm$` 值按旧明文透传；解密失败返回 `""` |
 | 口令格式 | 不变：`pbkdf2_sha256$260000$b64(salt)$b64(hash)`，260,000 轮 |
@@ -74,7 +74,7 @@ Dockerfile             多阶段构建：Go 单二进制 + node 前端 + debian 
 
 ## 尚未在真机上验证的兼容项（不要当作已验证）
 
-- **未用真实 Python 建的数据库跑过**：结构/格式是按代码逐项对齐的，但没有一份 Python 版 `cdt.db` + `master.key` 在本机做过端到端解密验证。部署前应在备份的真实数据目录上跑一次：启动 Go 版，确认旧 AK 能解密、账户列表/流量/域名与 Python 版一致。
+- **数据库互通已实测通过（2026-12-03，/tmp 测试数据）**：Python 生成的库 Go 能读能解密，Go 加密的 Python 能解密，PBKDF2 双向一致，H3 四场景全过。部署前仍建议在备份的真实数据目录上跑一次：启动 Go 版，确认旧 AK 能解密、账户列表/流量/域名与 Python 版一致。
 - **未真实调用阿里云/Cloudflare/Telegram/SMTP**：相关代码是按 Python 调用逐项移植的，单元测试用的是 fake HTTP 客户端。第一次上线建议先 dry-run 再开调度。
 - **Dockerfile 未实际构建**：本机无 Docker；多阶段构建（Go 单二进制 + node 前端）在仓库 CI/有 Docker 的机器上验证。
 - **`CDT_PUBLIC_ORIGIN`**：OAuth `redirect_uri` 默认取监听地址，反向代理后需显式设置该环境变量（Python 版用请求 Host 推导）。
@@ -101,7 +101,7 @@ Dockerfile             多阶段构建：Go 单二进制 + node 前端 + debian 
 
 1. **WebAuthn 是 501 桩**：begin/finish 在依赖未注入时返回 501；Go 的 WebAuthn 需要 webauthn 库接入，未选型（Python 用 `webauthn` 库）。注册/登录走口令 + OAuth 可用。
 2. **OAuth `redirect_uri`**：见上，需 `CDT_PUBLIC_ORIGIN`（反向代理场景）。
-3. **`ListRegions` 无凭据时返回内置列表**：Python 的 regions 接口在有账户 AK 时走实时查询；Go 版该接口只收到 `site`，无 AK 可用，返回内置 fallback（与 Python 查询失败时一致）。
+3. **`ListRegions` 返回对象数组**：无凭据/查询失败时返回内置对象数组并走 502 + `fallback_regions`，与 Python 一致（68b0d33 已修 N4）。
 4. **EIP 更换的 DNS 切换**：Go 版换 EIP 后立即切属于该账户的域名；若 DNS 失败，EIP 已换但域名下轮由调度重试（Python 是一次性流程，失败回滚 EIP——此处行为有差异，见 `cmd/server/wiring.go` 的 ReplaceEIP）。
 5. **日报账户行**：调度器默认用 db 行简易映射；前端展示的完整公开行（状态点/排队位次）由 api 层拼，日报走简化行。
 6. **SMTP 代理握手**：按端口选握手（465 隐式 TLS / 587 STARTTLS / 25 明文），代理只做 CONNECT 隧道（与 Python 代理路径一律包 TLS 的行为不同，是 M-后端-11 的修复）。

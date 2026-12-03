@@ -451,6 +451,9 @@ func (s *Server) publicAccount(a db.Account) map[string]interface{} {
 	}
 	m["secret_decryptable"] = decryptable
 	m["needs_secret_reentry"] = a.AccessKeySecretEnc != "" && !decryptable
+	// Python name for the same flag (N9): H3 marks the account invalid
+	// when its stored AK can no longer be decrypted.
+	m["secret_invalid"] = a.AccessKeySecretEnc != "" && !decryptable
 	return m
 }
 
@@ -608,8 +611,11 @@ func (s *Server) buildStatusPayload() (map[string]interface{}, error) {
 	if evictedIDs == nil {
 		evictedIDs = []int64{}
 	}
-	mk := map[string]interface{}{"recovered_from_backup": false, "rotated": false}
+	mk := map[string]interface{}{"status": "ok", "detail": "", "recovered_from_backup": false, "rotated": false}
 	if s.MasterKey != nil {
+		st := s.MasterKey.Status()
+		mk["status"] = st["status"]
+		mk["detail"] = st["detail"]
 		mk["recovered_from_backup"] = s.MasterKey.RecoveredFromBackup
 		mk["rotated"] = s.MasterKey.Rotated
 	}

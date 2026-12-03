@@ -20,6 +20,9 @@ var (
 	mu   sync.RWMutex
 	conn *sql.DB
 	path string
+	// tzForDefaults is the timezone used for DefaultSettings in
+	// GetSettings; InitDB sets it from the loaded config.
+	tzForDefaults = "Asia/Shanghai"
 )
 
 // fixedTimeRe validates HH:MM (H1 fix: ^([01]\d|2[0-3]):[0-5]\d$).
@@ -167,6 +170,72 @@ func Close() {
 	}
 }
 
+// rebuildGroupsIfNeeded rebuilds the groups table when its CHECK does
+// not yet allow 'dynamic' or switch_mode is still NOT NULL (old DBs).
+// New tables already match, so this is a no-op for them.
+func rebuildGroupsIfNeeded(c *sql.DB) error {
+	var gsql sql.NullString
+	if err := c.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='groups'`).Scan(&gsql); err != nil || !gsql.Valid {
+		return nil
+	}
+	sqlText := gsql.String
+	if strings.Contains(sqlText, "'dynamic'") && !strings.Contains(sqlText, "switch_mode TEXT NOT NULL") {
+		return nil
+	}
+	tx, err := c.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS groups_new`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TABLE groups_new(
+	  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+	  switch_mode TEXT DEFAULT 'load_balance' CHECK (switch_mode IN ('time','load_balance','dynamic')),
+	  interval_hours INTEGER, custom_interval_minutes INTEGER,
+	  interval_start_time TEXT, fixed_switch_time TEXT,
+	  switch_diff_mode TEXT, switch_diff_gb REAL, switch_diff_pct REAL,
+	  time_switch_mode TEXT, exclusion_action TEXT, recovery_action TEXT,
+	  paused INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+	  created_at INTEGER NOT NULL, dynamic_interval_minutes INTEGER, idle_action TEXT
+	)`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`PRAGMA table_info(groups)`)
+	if err != nil {
+		return err
+	}
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt interface{}
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		cols = append(cols, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	collist := strings.Join(cols, ", ")
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO groups_new(%s) SELECT %s FROM groups`, collist, collist)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DROP TABLE groups`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE groups_new RENAME TO groups`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // InitDB creates tables, applies light migrations and seeds defaults.
 func InitDB(cfg *config.Config) error {
 	c, err := Connect(cfg.DBPath)
@@ -175,28 +244,72 @@ func InitDB(cfg *config.Config) error {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if cfg.TZ != "" {
+		tzForDefaults = cfg.TZ
+	}
 	if _, err := c.Exec(schema); err != nil {
 		return err
 	}
-	// Light migrations: add columns that may be missing in old DBs.
+	// Light migrations (mirrors Python app/db.py init_db): add columns
+	// that may be missing in old DBs. Errors (e.g. duplicate column)
+	// are ignored, exactly like Python's try/except per statement.
 	for _, ddl := range []string{
-		`ALTER TABLE groups ADD COLUMN dynamic_interval_minutes INTEGER`,
-		`ALTER TABLE groups ADD COLUMN idle_action TEXT`,
-		`ALTER TABLE accounts ADD COLUMN threshold_override_action TEXT DEFAULT ''`,
-		`ALTER TABLE accounts ADD COLUMN threshold_override_month TEXT DEFAULT ''`,
-		`ALTER TABLE accounts ADD COLUMN api_refresh_minutes INTEGER`,
+		`ALTER TABLE accounts ADD COLUMN switch_diff_mode TEXT`,
+		`ALTER TABLE accounts ADD COLUMN switch_diff_gb REAL`,
+		`ALTER TABLE accounts ADD COLUMN group_id INTEGER`,
+		`ALTER TABLE accounts ADD COLUMN billing_balance REAL`,
+		`ALTER TABLE accounts ADD COLUMN billing_balance_currency TEXT`,
+		`ALTER TABLE accounts ADD COLUMN instance_type TEXT`,
+		`ALTER TABLE accounts ADD COLUMN instance_spec TEXT`,
+		`ALTER TABLE accounts ADD COLUMN daily_schedule_enabled INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN daily_on_time TEXT NOT NULL DEFAULT '08:00'`,
+		`ALTER TABLE accounts ADD COLUMN daily_off_time TEXT NOT NULL DEFAULT '20:00'`,
+		`ALTER TABLE accounts ADD COLUMN daily_report TEXT NOT NULL DEFAULT 'follow'`,
+		`ALTER TABLE accounts ADD COLUMN recovery_action TEXT`,
 		`ALTER TABLE accounts ADD COLUMN ddns_enabled INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE accounts ADD COLUMN api_refresh_minutes INTEGER`,
 		`ALTER TABLE accounts ADD COLUMN stop_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE accounts ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN nic_used_gb REAL`,
+		`ALTER TABLE accounts ADD COLUMN nic_in_used_gb REAL`,
+		`ALTER TABLE accounts ADD COLUMN nic_used_month TEXT DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN nic_sampled_at INTEGER DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN threshold_override_action TEXT DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN threshold_override_month TEXT DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN zone_id TEXT DEFAULT ''`,
+		`ALTER TABLE groups ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE groups ADD COLUMN interval_start_time TEXT`,
+		`ALTER TABLE groups ADD COLUMN paused INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE groups ADD COLUMN exclusion_action TEXT`,
+		`ALTER TABLE groups ADD COLUMN recovery_action TEXT`,
+		`ALTER TABLE groups ADD COLUMN dynamic_interval_minutes INTEGER`,
+		`ALTER TABLE groups ADD COLUMN idle_action TEXT`,
+		`CREATE TABLE IF NOT EXISTS account_groups(account_id INTEGER NOT NULL, group_id INTEGER NOT NULL, PRIMARY KEY(account_id, group_id))`,
+		`INSERT OR IGNORE INTO account_groups(account_id, group_id) SELECT id, group_id FROM accounts WHERE group_id IS NOT NULL`,
 	} {
 		_, _ = c.Exec(ddl) // ignore "duplicate column" errors
 	}
-	// Default group id=1, unless it was deleted on purpose.
+	// Dynamic switch mode: old groups CHECK only allowed
+	// time/load_balance, so an old table must be rebuilt to store
+	// 'dynamic' (SQLite cannot ALTER a CHECK). Same for the old
+	// NOT NULL constraint on switch_mode. Rebuild in a transaction,
+	// copying data by column name; skip when already new.
+	if err := rebuildGroupsIfNeeded(c); err != nil {
+		return err
+	}
+	// Default group id=1: only when it was never deleted AND the DB
+	// has zero groups (Python behaviour; a deleted default group is
+	// never resurrected).
 	var removed string
 	_ = c.QueryRow(`SELECT value FROM flags WHERE key='default_group_removed'`).Scan(&removed)
-	if removed != "1" {
+	var nGroups int
+	_ = c.QueryRow(`SELECT COUNT(*) FROM groups`).Scan(&nGroups)
+	if removed != "1" && nGroups == 0 {
 		_, _ = c.Exec(`INSERT OR IGNORE INTO groups (id, name, switch_mode, created_at) VALUES (1, '默认分组', 'load_balance', unixepoch())`)
 	}
+	// Old-data normalisation: only NULL exclusion_action becomes
+	// 'none'; '' means "follow global" and must stay.
+	_, _ = c.Exec(`UPDATE accounts SET exclusion_action='none' WHERE exclusion_action IS NULL`)
 	// Seed default settings.
 	defs := config.DefaultSettings(cfg.TZ)
 	for k, v := range defs {
@@ -209,7 +322,10 @@ func db() *sql.DB { return conn }
 
 // ---- settings / flags ----
 
-// GetSettings returns defaults overlaid with stored values.
+// GetSettings returns defaults overlaid with stored values (Python
+// app/db.py get_settings): cleanup_time is normalised, and an old
+// check_interval_minutes is migrated to api_refresh_minutes when the
+// new key was never stored.
 func GetSettings() (map[string]string, error) {
 	mu.RLock()
 	defer mu.RUnlock()
@@ -218,15 +334,35 @@ func GetSettings() (map[string]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]string{}
+	stored := map[string]string{}
 	for rows.Next() {
 		var k, v string
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
+		stored[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	tz := tzForDefaults
+	if tz == "" {
+		tz = os.Getenv("TZ")
+		if tz == "" {
+			tz = "Asia/Shanghai"
+		}
+	}
+	out := config.DefaultSettings(tz)
+	for k, v := range stored {
 		out[k] = v
 	}
-	return out, rows.Err()
+	out["cleanup_time"] = NormCleanupTime(out["cleanup_time"])
+	if _, ok := stored["api_refresh_minutes"]; !ok {
+		if v, ok := stored["check_interval_minutes"]; ok {
+			out["api_refresh_minutes"] = v
+		}
+	}
+	return out, nil
 }
 
 // SetSettings writes settings (stringified by caller). api_refresh_minutes

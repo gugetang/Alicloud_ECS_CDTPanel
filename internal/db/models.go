@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ---- shared row helpers ----
@@ -450,10 +452,202 @@ var accountWriteCols = []string{"name", "site", "region", "access_key_id",
 	"api_refresh_minutes", "stop_reason", "stopped_at",
 	"threshold_override_action", "threshold_override_month"}
 
+// ---- account-create validation (mirrors Python app/db.py) ----
+// These helpers use raw db() calls without taking mu: CreateAccount
+// already holds the write lock, and the query* helpers would deadlock
+// on RLock.
+
+// toInt64 parses a JSON-decoded value (float64/int64/string) as int64.
+func toInt64(v interface{}) (int64, bool) {
+	switch t := v.(type) {
+	case int64:
+		return t, true
+	case float64:
+		return int64(t), true
+	case int:
+		return int64(t), true
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
+}
+
+func toFloat(v interface{}) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case int64:
+		return float64(t), true
+	case int:
+		return float64(t), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	}
+	return 0, false
+}
+
+func toBool(v interface{}) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case float64:
+		return t != 0
+	case int64:
+		return t != 0
+	case string:
+		return t == "1" || strings.EqualFold(strings.TrimSpace(t), "true")
+	}
+	return false
+}
+
+// normRefreshMinutes mirrors Python _norm_refresh_minutes: None/empty/
+// 0/illegal api_refresh_minutes means "follow global" (store NULL).
+func normRefreshMinutes(data map[string]interface{}) {
+	v, ok := data["api_refresh_minutes"]
+	if !ok {
+		return
+	}
+	if v == nil {
+		return
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		data["api_refresh_minutes"] = nil
+		return
+	}
+	n, ok := toInt64(v)
+	if !ok || n <= 0 {
+		data["api_refresh_minutes"] = nil
+		return
+	}
+	data["api_refresh_minutes"] = n
+}
+
+// resolveGroupID mirrors Python _resolve_group_id: a given group that
+// exists is used; otherwise fall back to the first group (by priority,
+// id); with no groups at all, nil (unbound, not an error).
+func resolveGroupID(gid interface{}) *int64 {
+	if gid != nil {
+		if id, ok := toInt64(gid); ok {
+			var found int64
+			if err := db().QueryRow(`SELECT id FROM groups WHERE id=?`, id).Scan(&found); err == nil {
+				return &found
+			}
+		}
+	}
+	var first int64
+	if err := db().QueryRow(`SELECT id FROM groups ORDER BY priority, id LIMIT 1`).Scan(&first); err == nil {
+		return &first
+	}
+	return nil
+}
+
+// checkAccountName mirrors Python _check_account_name: required,
+// 1-64 chars, unique within the same group (NULL group counts as 1).
+func checkAccountName(name string, groupID *int64, excludeID int64) (string, error) {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return "", fmt.Errorf("服务器名称不能为空")
+	}
+	if utf8.RuneCountInString(n) > 64 {
+		return "", fmt.Errorf("服务器名称最多 64 个字符")
+	}
+	gid := int64(1)
+	if groupID != nil {
+		gid = *groupID
+	}
+	var id int64
+	err := db().QueryRow(`SELECT id FROM accounts WHERE name=? AND COALESCE(group_id, 1)=?`, n, gid).Scan(&id)
+	if err == nil && (excludeID == 0 || id != excludeID) {
+		return "", fmt.Errorf("同一分组内已存在同名服务器 %s", n)
+	}
+	return n, nil
+}
+
+// checkDailyFields mirrors Python _check_daily_fields (create path:
+// only the fields present in data are checked).
+func checkDailyFields(data map[string]interface{}) error {
+	if v, ok := data["site"]; ok && v != nil {
+		if s, ok := v.(string); ok && s != "cn" && s != "global" {
+			return fmt.Errorf("站点只能是 cn（国内站）或 global（国际站）")
+		}
+	}
+	if v, ok := data["region"]; ok && v != nil {
+		if s, _ := v.(string); strings.TrimSpace(s) == "" {
+			return fmt.Errorf("区域不能为空")
+		}
+	}
+	if v, ok := data["quota_gb"]; ok && v != nil {
+		f, ok := toFloat(v)
+		if !ok || f <= 0 {
+			return fmt.Errorf("流量额度必须大于 0")
+		}
+	}
+	if v, ok := data["protection_threshold_pct"]; ok && v != nil {
+		f, ok := toFloat(v)
+		if !ok || !(f > 0 && f <= 100) {
+			return fmt.Errorf("流量保护阈值必须在 0 到 100 之间")
+		}
+	}
+	if v, ok := data["daily_schedule_enabled"]; ok && toBool(v) {
+		on, _ := data["daily_on_time"].(string)
+		off, _ := data["daily_off_time"].(string)
+		if !fixedTimeRe.MatchString(strings.TrimSpace(on)) || !fixedTimeRe.MatchString(strings.TrimSpace(off)) {
+			return fmt.Errorf("每日开关机时间必须是 HH:MM 格式")
+		}
+		if strings.TrimSpace(on) == strings.TrimSpace(off) {
+			return fmt.Errorf("每日开机时间与关机时间不能相同")
+		}
+	}
+	return nil
+}
+
 // CreateAccount inserts an account.
 func CreateAccount(data map[string]interface{}) (*Account, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	// Python create_account order: normalise refresh minutes, resolve
+	// the group, check the name, check the group exists, check daily
+	// fields — then insert with Python's defaults and write the
+	// primary-group membership row.
+	normRefreshMinutes(data)
+	gid := resolveGroupID(data["group_id"])
+	if gid != nil {
+		data["group_id"] = *gid
+	} else {
+		delete(data, "group_id")
+	}
+	nameStr, _ := data["name"].(string)
+	name, err := checkAccountName(nameStr, gid, 0)
+	if err != nil {
+		return nil, err
+	}
+	data["name"] = name
+	if err := checkDailyFields(data); err != nil {
+		return nil, err
+	}
+	if _, ok := data["site"]; !ok {
+		data["site"] = "global"
+	}
+	if _, ok := data["region"]; !ok {
+		data["region"] = "cn-hongkong"
+	}
+	if _, ok := data["daily_schedule_enabled"]; !ok {
+		data["daily_schedule_enabled"] = 0
+	}
+	if _, ok := data["daily_on_time"]; !ok {
+		data["daily_on_time"] = "08:00"
+	}
+	if _, ok := data["daily_off_time"]; !ok {
+		data["daily_off_time"] = "20:00"
+	}
 	cols := []string{"created_at"}
 	vals := []interface{}{time.Now().Unix()}
 	for _, c := range accountWriteCols {
@@ -469,6 +663,9 @@ func CreateAccount(data map[string]interface{}) (*Account, error) {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	if gid != nil {
+		_, _ = db().Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, id, *gid)
+	}
 	mu.Unlock()
 	a, err := GetAccount(id)
 	mu.Lock()

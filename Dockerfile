@@ -3,9 +3,8 @@
 #
 # 构建：docker build --build-arg VERSION=$(git describe --tags --always) \
 #         --build-arg COMMIT_SHA=$(git rev-parse HEAD) -t cdt-panel .
-# 注意：构建上下文须包含 web/（前端源码）；若仓库里还没有 web/，
-# 删掉 frontend 阶段与下方 COPY --from=frontend 那行，镜像仍可构建，
-# 服务以仅 API 模式启动（main.go 未找到静态目录时只提供 API）。
+# 注意：构建上下文须包含 web/（前端源码）；服务以纯 API 模式启动的
+# 前端静态目录缺失时，cmd/server 只提供 API（见 cmd/server/main.go）。
 ARG VERSION=dev
 ARG COMMIT_SHA=dev
 
@@ -44,7 +43,7 @@ RUN apt-get update \
     && chown -R cdt:cdt /data /app
 COPY --from=backend /out/cdt-server /app/cdt-server
 COPY --from=frontend /src/app/static ./app/static
-# 入口脚本（现有 entrypoint.sh 的简化版）：先以 root 把宿主机挂载的
+# 入口脚本（与仓库根目录的 entrypoint.sh 一致）：先以 root 把宿主机挂载的
 # /data 改属主为 cdt（否则 UID 10001 写 cdt.db 会报无法打开），再切
 # 到 cdt 用户启动服务。默认启动 /app/cdt-server，传了参数就用参数。
 RUN cat > /usr/local/bin/entrypoint.sh <<'EOS'

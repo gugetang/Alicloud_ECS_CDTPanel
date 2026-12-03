@@ -72,7 +72,18 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取设置失败")
 		return
 	}
-	writeOK(w, desensitizeSettings(st))
+	// Python GET /api/settings also carries master_key {status, detail}
+	// (N9); the Go booleans are not part of the Python shape.
+	out := make(map[string]interface{}, len(st)+2)
+	for k, v := range desensitizeSettings(st) {
+		out[k] = v
+	}
+	mk := map[string]string{"status": "ok", "detail": ""}
+	if s.MasterKey != nil {
+		mk = s.MasterKey.Status()
+	}
+	out["master_key"] = mk
+	writeOK(w, out)
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {

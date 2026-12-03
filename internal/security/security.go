@@ -57,6 +57,9 @@ type MasterKey struct {
 	// existed, and a fresh key was generated so the panel can start.
 	// Previously encrypted secrets are then undecryptable.
 	Rotated bool
+	// statusDetail holds the detail text for Status() when the key was
+	// restored from backup (corrupt vs missing differ, like Python).
+	statusDetail string
 }
 
 // NewMasterKey creates the manager for the given key path.
@@ -119,6 +122,11 @@ func (m *MasterKey) Get() ([]byte, error) {
 	if key, ok := readValid(m.BackupPath); ok {
 		m.key = key
 		m.RecoveredFromBackup = true
+		if existed {
+			m.statusDetail = "主密钥文件已损坏，已用备份 master.key.bak 恢复；请检查磁盘，并重新备份。"
+		} else {
+			m.statusDetail = "主密钥文件缺失，已用备份 master.key.bak 恢复；请检查数据目录。"
+		}
 		log.Printf("security: 主密钥已损坏，已用备份自动恢复")
 		// Repair the main file from the backup.
 		if err := os.WriteFile(m.Path, key, 0600); err != nil {
@@ -154,6 +162,35 @@ func (m *MasterKey) Get() ([]byte, error) {
 		log.Printf("security: 主密钥已损坏且无有效备份，已生成新密钥启动，旧加密 AK 需重新录入")
 	}
 	return key, nil
+}
+
+// Status mirrors Python get_master_key_status(): the process-lifetime
+// master-key state {status, detail} with no key material. Status is
+// "ok", "restored_from_backup" or "regenerated".
+func (m *MasterKey) Status() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.Rotated:
+		return map[string]string{
+			"status": "regenerated",
+			"detail": "主密钥文件已损坏且无有效备份，已生成新密钥继续启动；旧的加密 AK 无法解密，请重新录入 AccessKey Secret。",
+		}
+	case m.RecoveredFromBackup:
+		return map[string]string{"status": "restored_from_backup", "detail": m.statusDetail}
+	default:
+		return map[string]string{"status": "ok", "detail": ""}
+	}
+}
+
+// ResetStatus clears the process-lifetime status (tests only, mirrors
+// Python reset_master_key_status).
+func (m *MasterKey) ResetStatus() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.RecoveredFromBackup = false
+	m.Rotated = false
+	m.statusDetail = ""
 }
 
 // WriteAtomic replaces the master key atomically (backup restore path).
