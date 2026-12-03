@@ -15,7 +15,7 @@ mkdir -p "$DATA_DIR"
 # 只读挂载等修不好的场景下不退出，由应用启动时的可写性检查报错。
 chown -R 10001:10001 "$DATA_DIR" 2>/dev/null || true
 
-# 以 cdt 用户执行命令（默认 python -m app.main；传了参数就用参数）。
+# 以 cdt 用户执行命令（默认 /app/cdt-server；传了参数就用参数）。
 # runuser / setpriv / su 按顺序取第一个可用的；都没有时退回 root 启动。
 drop_privs() {
   if command -v runuser >/dev/null 2>&1; then
@@ -33,5 +33,5 @@ drop_privs() {
 if [ "$#" -gt 0 ]; then
   drop_privs "$@"
 else
-  drop_privs python -m app.main
+  drop_privs /app/cdt-server
 fi

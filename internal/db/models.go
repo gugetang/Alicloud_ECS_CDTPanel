@@ -1,0 +1,1018 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// ---- shared row helpers ----
+
+func scanMap(rows *sql.Rows) (map[string]interface{}, error) {
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	vals := make([]interface{}, len(cols))
+	ptrs := make([]interface{}, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		return nil, err
+	}
+	out := map[string]interface{}{}
+	for i, c := range cols {
+		v := vals[i]
+		switch t := v.(type) {
+		case []byte:
+			out[c] = string(t)
+		case nil:
+			out[c] = nil
+		default:
+			out[c] = t
+		}
+	}
+	return out, nil
+}
+
+func queryMaps(q string, args ...interface{}) ([]map[string]interface{}, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	rows, err := db().Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]interface{}
+	for rows.Next() {
+		m, err := scanMap(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func queryMap(q string, args ...interface{}) (map[string]interface{}, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	rows, err := db().Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, nil
+	}
+	return scanMap(rows)
+}
+
+// ---- groups ----
+
+// Group is a row of the groups table.
+type Group struct {
+	ID                     int64    `json:"id"`
+	Name                   string   `json:"name"`
+	SwitchMode             *string  `json:"switch_mode"`
+	IntervalHours          *int64   `json:"interval_hours"`
+	CustomIntervalMinutes  *int64   `json:"custom_interval_minutes"`
+	IntervalStartTime      *string  `json:"interval_start_time"`
+	FixedSwitchTime        *string  `json:"fixed_switch_time"`
+	SwitchDiffMode         *string  `json:"switch_diff_mode"`
+	SwitchDiffGB           *float64 `json:"switch_diff_gb"`
+	SwitchDiffPct          *float64 `json:"switch_diff_pct"`
+	TimeSwitchMode         *string  `json:"time_switch_mode"`
+	ExclusionAction        *string  `json:"exclusion_action"`
+	RecoveryAction         *string  `json:"recovery_action"`
+	Paused                 int64    `json:"paused"`
+	Priority               int64    `json:"priority"`
+	CreatedAt              int64    `json:"created_at"`
+	DynamicIntervalMinutes *int64   `json:"dynamic_interval_minutes"`
+	IdleAction             *string  `json:"idle_action"`
+}
+
+func ListGroups() ([]Group, error) {
+	rows, err := queryMaps(`SELECT * FROM groups ORDER BY priority, id`)
+	if err != nil {
+		return nil, err
+	}
+	return mapsToGroups(rows), nil
+}
+
+func mapsToGroups(rows []map[string]interface{}) []Group {
+	var out []Group
+	for _, m := range rows {
+		out = append(out, mapToGroup(m))
+	}
+	return out
+}
+
+func strPtr(v interface{}) *string {
+	if v == nil {
+		return nil
+	}
+	s, _ := v.(string)
+	return &s
+}
+func intPtr(v interface{}) *int64 {
+	if v == nil {
+		return nil
+	}
+	switch t := v.(type) {
+	case int64:
+		return &t
+	case float64:
+		n := int64(t)
+		return &n
+	}
+	return nil
+}
+func floatPtr(v interface{}) *float64 {
+	if v == nil {
+		return nil
+	}
+	switch t := v.(type) {
+	case float64:
+		return &t
+	case int64:
+		f := float64(t)
+		return &f
+	}
+	return nil
+}
+func asInt(v interface{}) int64 {
+	switch t := v.(type) {
+	case int64:
+		return t
+	case float64:
+		return int64(t)
+	case nil:
+		return 0
+	}
+	return 0
+}
+func asStr(v interface{}) string {
+	s, _ := v.(string)
+	return s
+}
+
+func mapToGroup(m map[string]interface{}) Group {
+	return Group{
+		ID: asInt(m["id"]), Name: asStr(m["name"]),
+		SwitchMode:            strPtr(m["switch_mode"]),
+		IntervalHours:         intPtr(m["interval_hours"]),
+		CustomIntervalMinutes: intPtr(m["custom_interval_minutes"]),
+		IntervalStartTime:     strPtr(m["interval_start_time"]),
+		FixedSwitchTime:       strPtr(m["fixed_switch_time"]),
+		SwitchDiffMode:        strPtr(m["switch_diff_mode"]),
+		SwitchDiffGB:          floatPtr(m["switch_diff_gb"]),
+		SwitchDiffPct:         floatPtr(m["switch_diff_pct"]),
+		TimeSwitchMode:        strPtr(m["time_switch_mode"]),
+		ExclusionAction:       strPtr(m["exclusion_action"]),
+		RecoveryAction:        strPtr(m["recovery_action"]),
+		Paused:                asInt(m["paused"]), Priority: asInt(m["priority"]),
+		CreatedAt:              asInt(m["created_at"]),
+		DynamicIntervalMinutes: intPtr(m["dynamic_interval_minutes"]),
+		IdleAction:             strPtr(m["idle_action"]),
+	}
+}
+
+func GetGroup(gid int64) (*Group, error) {
+	m, err := queryMap(`SELECT * FROM groups WHERE id=?`, gid)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	g := mapToGroup(m)
+	return &g, nil
+}
+
+// groupWriteCols is the whitelist for group create/update.
+var groupWriteCols = []string{"name", "switch_mode", "interval_hours",
+	"custom_interval_minutes", "interval_start_time", "fixed_switch_time",
+	"switch_diff_mode", "switch_diff_gb", "switch_diff_pct", "time_switch_mode",
+	"exclusion_action", "recovery_action", "paused", "priority",
+	"dynamic_interval_minutes", "idle_action"}
+
+// CreateGroup inserts a group with the smallest free id (Python behaviour).
+func CreateGroup(data map[string]interface{}) (*Group, error) {
+	if v, ok := data["fixed_switch_time"]; ok {
+		nv, err := NormFixedSwitchTime(v)
+		if err != nil {
+			return nil, err
+		}
+		data["fixed_switch_time"] = nv
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// smallest free id
+	var id int64 = 1
+	rows, err := db().Query(`SELECT id FROM groups ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var cur int64
+		rows.Scan(&cur)
+		if cur == id {
+			id++
+		}
+	}
+	rows.Close()
+	cols := []string{"id", "created_at"}
+	vals := []interface{}{id, time.Now().Unix()}
+	for _, c := range groupWriteCols {
+		if v, ok := data[c]; ok {
+			cols = append(cols, c)
+			vals = append(vals, v)
+		}
+	}
+	ph := strings.Repeat("?,", len(cols))
+	ph = strings.TrimSuffix(ph, ",")
+	q := fmt.Sprintf(`INSERT INTO groups (%s) VALUES (%s)`, strings.Join(cols, ","), ph)
+	if _, err := db().Exec(q, vals...); err != nil {
+		return nil, err
+	}
+	mu.Unlock()
+	g, err := GetGroup(id)
+	mu.Lock()
+	return g, err
+}
+
+// UpdateGroup updates whitelisted columns.
+func UpdateGroup(gid int64, data map[string]interface{}) (*Group, error) {
+	if v, ok := data["fixed_switch_time"]; ok {
+		nv, err := NormFixedSwitchTime(v)
+		if err != nil {
+			return nil, err
+		}
+		data["fixed_switch_time"] = nv
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var sets []string
+	var vals []interface{}
+	for _, c := range groupWriteCols {
+		if v, ok := data[c]; ok {
+			sets = append(sets, c+"=?")
+			vals = append(vals, v)
+		}
+	}
+	if len(sets) == 0 {
+		mu.Unlock()
+		g, err := GetGroup(gid)
+		mu.Lock()
+		return g, err
+	}
+	vals = append(vals, gid)
+	if _, err := db().Exec(`UPDATE groups SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+		return nil, err
+	}
+	mu.Unlock()
+	g, err := GetGroup(gid)
+	mu.Lock()
+	return g, err
+}
+
+// DeleteGroup removes a group (members are only unlinked).
+func DeleteGroup(gid int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := db().Exec(`DELETE FROM account_groups WHERE group_id=?`, gid); err != nil {
+		return err
+	}
+	if _, err := db().Exec(`UPDATE domains SET group_id=NULL WHERE group_id=?`, gid); err != nil {
+		return err
+	}
+	_, err := db().Exec(`DELETE FROM groups WHERE id=?`, gid)
+	return err
+}
+
+// GroupDomain returns the domain bound to a group.
+func GroupDomain(gid int64) (map[string]interface{}, error) {
+	return queryMap(`SELECT * FROM domains WHERE group_id=? LIMIT 1`, gid)
+}
+
+// ---- accounts ----
+
+// Account is a row of the accounts table (raw DB shape).
+type Account struct {
+	ID                      int64    `json:"id"`
+	Name                    string   `json:"name"`
+	Site                    string   `json:"site"`
+	Region                  string   `json:"region"`
+	AccessKeyID             string   `json:"access_key_id"`
+	AccessKeySecretEnc      string   `json:"access_key_secret_enc"`
+	InstanceID              string   `json:"instance_id"`
+	QuotaGB                 *float64 `json:"quota_gb"`
+	ProtectionThresholdPct  *float64 `json:"protection_threshold_pct"`
+	SwitchDiffPct           *float64 `json:"switch_diff_pct"`
+	SwitchDiffMode          *string  `json:"switch_diff_mode"`
+	SwitchDiffGB            *float64 `json:"switch_diff_gb"`
+	ExclusionAction         string   `json:"exclusion_action"`
+	Priority                int64    `json:"priority"`
+	GroupID                 *int64   `json:"group_id"`
+	TrafficUsedGB           *float64 `json:"traffic_used_gb"`
+	NicUsedGB               *float64 `json:"nic_used_gb"`
+	NicInUsedGB             *float64 `json:"nic_in_used_gb"`
+	NicUsedMonth            string   `json:"nic_used_month"`
+	NicSampledAt            int64    `json:"nic_sampled_at"`
+	InstanceStatus          string   `json:"instance_status"`
+	PublicIP                string   `json:"public_ip"`
+	BillingMonthCost        *float64 `json:"billing_month_cost"`
+	BillingCurrency         string   `json:"billing_currency"`
+	BillingBalance          *float64 `json:"billing_balance"`
+	BillingBalanceCurrency  string   `json:"billing_balance_currency"`
+	InstanceType            string   `json:"instance_type"`
+	InstanceSpec            string   `json:"instance_spec"`
+	ZoneID                  string   `json:"zone_id"`
+	DailyScheduleEnabled    int64    `json:"daily_schedule_enabled"`
+	DailyOnTime             string   `json:"daily_on_time"`
+	DailyOffTime            string   `json:"daily_off_time"`
+	DailyReport             string   `json:"daily_report"`
+	RecoveryAction          *string  `json:"recovery_action"`
+	BillingUpdatedAt        int64    `json:"billing_updated_at"`
+	LastSeenAt              int64    `json:"last_seen_at"`
+	DdnsEnabled             int64    `json:"ddns_enabled"`
+	APIRefreshMinutes       *int64   `json:"api_refresh_minutes"`
+	StopReason              string   `json:"stop_reason"`
+	StoppedAt               int64    `json:"stopped_at"`
+	CreatedAt               int64    `json:"created_at"`
+	ThresholdOverrideAction string   `json:"threshold_override_action"`
+	ThresholdOverrideMonth  string   `json:"threshold_override_month"`
+}
+
+func mapToAccount(m map[string]interface{}) Account {
+	return Account{
+		ID: asInt(m["id"]), Name: asStr(m["name"]), Site: asStr(m["site"]),
+		Region: asStr(m["region"]), AccessKeyID: asStr(m["access_key_id"]),
+		AccessKeySecretEnc:     asStr(m["access_key_secret_enc"]),
+		InstanceID:             asStr(m["instance_id"]),
+		QuotaGB:                floatPtr(m["quota_gb"]),
+		ProtectionThresholdPct: floatPtr(m["protection_threshold_pct"]),
+		SwitchDiffPct:          floatPtr(m["switch_diff_pct"]),
+		SwitchDiffMode:         strPtr(m["switch_diff_mode"]),
+		SwitchDiffGB:           floatPtr(m["switch_diff_gb"]),
+		ExclusionAction:        asStr(m["exclusion_action"]),
+		Priority:               asInt(m["priority"]), GroupID: intPtr(m["group_id"]),
+		TrafficUsedGB:           floatPtr(m["traffic_used_gb"]),
+		NicUsedGB:               floatPtr(m["nic_used_gb"]),
+		NicInUsedGB:             floatPtr(m["nic_in_used_gb"]),
+		NicUsedMonth:            asStr(m["nic_used_month"]),
+		NicSampledAt:            asInt(m["nic_sampled_at"]),
+		InstanceStatus:          asStr(m["instance_status"]),
+		PublicIP:                asStr(m["public_ip"]),
+		BillingMonthCost:        floatPtr(m["billing_month_cost"]),
+		BillingCurrency:         asStr(m["billing_currency"]),
+		BillingBalance:          floatPtr(m["billing_balance"]),
+		BillingBalanceCurrency:  asStr(m["billing_balance_currency"]),
+		InstanceType:            asStr(m["instance_type"]),
+		InstanceSpec:            asStr(m["instance_spec"]),
+		ZoneID:                  asStr(m["zone_id"]),
+		DailyScheduleEnabled:    asInt(m["daily_schedule_enabled"]),
+		DailyOnTime:             asStr(m["daily_on_time"]),
+		DailyOffTime:            asStr(m["daily_off_time"]),
+		DailyReport:             asStr(m["daily_report"]),
+		RecoveryAction:          strPtr(m["recovery_action"]),
+		BillingUpdatedAt:        asInt(m["billing_updated_at"]),
+		LastSeenAt:              asInt(m["last_seen_at"]),
+		DdnsEnabled:             asInt(m["ddns_enabled"]),
+		APIRefreshMinutes:       intPtr(m["api_refresh_minutes"]),
+		StopReason:              asStr(m["stop_reason"]),
+		StoppedAt:               asInt(m["stopped_at"]),
+		CreatedAt:               asInt(m["created_at"]),
+		ThresholdOverrideAction: asStr(m["threshold_override_action"]),
+		ThresholdOverrideMonth:  asStr(m["threshold_override_month"]),
+	}
+}
+
+func ListAccounts() ([]Account, error) {
+	rows, err := queryMaps(`SELECT * FROM accounts ORDER BY priority, id`)
+	if err != nil {
+		return nil, err
+	}
+	var out []Account
+	for _, m := range rows {
+		out = append(out, mapToAccount(m))
+	}
+	return out, nil
+}
+
+func GetAccount(aid int64) (*Account, error) {
+	m, err := queryMap(`SELECT * FROM accounts WHERE id=?`, aid)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	a := mapToAccount(m)
+	return &a, nil
+}
+
+// GetAccountGroupIDs returns the multi-group membership of an account.
+func GetAccountGroupIDs(aid int64) ([]int64, error) {
+	rows, err := queryMaps(`SELECT group_id FROM account_groups WHERE account_id=? ORDER BY group_id`, aid)
+	if err != nil {
+		return nil, err
+	}
+	var out []int64
+	for _, m := range rows {
+		out = append(out, asInt(m["group_id"]))
+	}
+	return out, nil
+}
+
+// SetAccountGroups replaces multi-group membership.
+func SetAccountGroups(aid int64, gids []int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := db().Exec(`DELETE FROM account_groups WHERE account_id=?`, aid); err != nil {
+		return err
+	}
+	for _, g := range gids {
+		if _, err := db().Exec(`INSERT OR IGNORE INTO account_groups (account_id, group_id) VALUES (?, ?)`, aid, g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var accountWriteCols = []string{"name", "site", "region", "access_key_id",
+	"access_key_secret_enc", "instance_id", "quota_gb", "protection_threshold_pct",
+	"switch_diff_pct", "switch_diff_mode", "switch_diff_gb", "exclusion_action",
+	"priority", "group_id", "traffic_used_gb", "nic_used_gb", "nic_in_used_gb",
+	"nic_used_month", "nic_sampled_at", "instance_status", "public_ip",
+	"billing_month_cost", "billing_currency", "billing_balance",
+	"billing_balance_currency", "instance_type", "instance_spec", "zone_id",
+	"daily_schedule_enabled", "daily_on_time", "daily_off_time", "daily_report",
+	"recovery_action", "billing_updated_at", "last_seen_at", "ddns_enabled",
+	"api_refresh_minutes", "stop_reason", "stopped_at",
+	"threshold_override_action", "threshold_override_month"}
+
+// ---- account-create validation (mirrors Python app/db.py) ----
+// These helpers use raw db() calls without taking mu: CreateAccount
+// already holds the write lock, and the query* helpers would deadlock
+// on RLock.
+
+// toInt64 parses a JSON-decoded value (float64/int64/string) as int64.
+func toInt64(v interface{}) (int64, bool) {
+	switch t := v.(type) {
+	case int64:
+		return t, true
+	case float64:
+		return int64(t), true
+	case int:
+		return int64(t), true
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
+}
+
+func toFloat(v interface{}) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case int64:
+		return float64(t), true
+	case int:
+		return float64(t), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	}
+	return 0, false
+}
+
+func toBool(v interface{}) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case float64:
+		return t != 0
+	case int64:
+		return t != 0
+	case string:
+		return t == "1" || strings.EqualFold(strings.TrimSpace(t), "true")
+	}
+	return false
+}
+
+// normRefreshMinutes mirrors Python _norm_refresh_minutes: None/empty/
+// 0/illegal api_refresh_minutes means "follow global" (store NULL).
+func normRefreshMinutes(data map[string]interface{}) {
+	v, ok := data["api_refresh_minutes"]
+	if !ok {
+		return
+	}
+	if v == nil {
+		return
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		data["api_refresh_minutes"] = nil
+		return
+	}
+	n, ok := toInt64(v)
+	if !ok || n <= 0 {
+		data["api_refresh_minutes"] = nil
+		return
+	}
+	data["api_refresh_minutes"] = n
+}
+
+// resolveGroupID mirrors Python _resolve_group_id: a given group that
+// exists is used; otherwise fall back to the first group (by priority,
+// id); with no groups at all, nil (unbound, not an error).
+func resolveGroupID(gid interface{}) *int64 {
+	if gid != nil {
+		if id, ok := toInt64(gid); ok {
+			var found int64
+			if err := db().QueryRow(`SELECT id FROM groups WHERE id=?`, id).Scan(&found); err == nil {
+				return &found
+			}
+		}
+	}
+	var first int64
+	if err := db().QueryRow(`SELECT id FROM groups ORDER BY priority, id LIMIT 1`).Scan(&first); err == nil {
+		return &first
+	}
+	return nil
+}
+
+// checkAccountName mirrors Python _check_account_name: required,
+// 1-64 chars, unique within the same group (NULL group counts as 1).
+func checkAccountName(name string, groupID *int64, excludeID int64) (string, error) {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return "", fmt.Errorf("服务器名称不能为空")
+	}
+	if utf8.RuneCountInString(n) > 64 {
+		return "", fmt.Errorf("服务器名称最多 64 个字符")
+	}
+	gid := int64(1)
+	if groupID != nil {
+		gid = *groupID
+	}
+	var id int64
+	err := db().QueryRow(`SELECT id FROM accounts WHERE name=? AND COALESCE(group_id, 1)=?`, n, gid).Scan(&id)
+	if err == nil && (excludeID == 0 || id != excludeID) {
+		return "", fmt.Errorf("同一分组内已存在同名服务器 %s", n)
+	}
+	return n, nil
+}
+
+// checkDailyFields mirrors Python _check_daily_fields (create path:
+// only the fields present in data are checked).
+func checkDailyFields(data map[string]interface{}) error {
+	if v, ok := data["site"]; ok && v != nil {
+		if s, ok := v.(string); ok && s != "cn" && s != "global" {
+			return fmt.Errorf("站点只能是 cn（国内站）或 global（国际站）")
+		}
+	}
+	if v, ok := data["region"]; ok && v != nil {
+		if s, _ := v.(string); strings.TrimSpace(s) == "" {
+			return fmt.Errorf("区域不能为空")
+		}
+	}
+	if v, ok := data["quota_gb"]; ok && v != nil {
+		f, ok := toFloat(v)
+		if !ok || f <= 0 {
+			return fmt.Errorf("流量额度必须大于 0")
+		}
+	}
+	if v, ok := data["protection_threshold_pct"]; ok && v != nil {
+		f, ok := toFloat(v)
+		if !ok || !(f > 0 && f <= 100) {
+			return fmt.Errorf("流量保护阈值必须在 0 到 100 之间")
+		}
+	}
+	if v, ok := data["daily_schedule_enabled"]; ok && toBool(v) {
+		on, _ := data["daily_on_time"].(string)
+		off, _ := data["daily_off_time"].(string)
+		if !fixedTimeRe.MatchString(strings.TrimSpace(on)) || !fixedTimeRe.MatchString(strings.TrimSpace(off)) {
+			return fmt.Errorf("每日开关机时间必须是 HH:MM 格式")
+		}
+		if strings.TrimSpace(on) == strings.TrimSpace(off) {
+			return fmt.Errorf("每日开机时间与关机时间不能相同")
+		}
+	}
+	return nil
+}
+
+// CreateAccount inserts an account.
+func CreateAccount(data map[string]interface{}) (*Account, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	// Python create_account order: normalise refresh minutes, resolve
+	// the group, check the name, check the group exists, check daily
+	// fields — then insert with Python's defaults and write the
+	// primary-group membership row.
+	normRefreshMinutes(data)
+	gid := resolveGroupID(data["group_id"])
+	if gid != nil {
+		data["group_id"] = *gid
+	} else {
+		delete(data, "group_id")
+	}
+	nameStr, _ := data["name"].(string)
+	name, err := checkAccountName(nameStr, gid, 0)
+	if err != nil {
+		return nil, err
+	}
+	data["name"] = name
+	if err := checkDailyFields(data); err != nil {
+		return nil, err
+	}
+	if _, ok := data["site"]; !ok {
+		data["site"] = "global"
+	}
+	if _, ok := data["region"]; !ok {
+		data["region"] = "cn-hongkong"
+	}
+	if _, ok := data["daily_schedule_enabled"]; !ok {
+		data["daily_schedule_enabled"] = 0
+	}
+	if _, ok := data["daily_on_time"]; !ok {
+		data["daily_on_time"] = "08:00"
+	}
+	if _, ok := data["daily_off_time"]; !ok {
+		data["daily_off_time"] = "20:00"
+	}
+	cols := []string{"created_at"}
+	vals := []interface{}{time.Now().Unix()}
+	for _, c := range accountWriteCols {
+		if v, ok := data[c]; ok {
+			cols = append(cols, c)
+			vals = append(vals, v)
+		}
+	}
+	ph := strings.Repeat("?,", len(cols))
+	ph = strings.TrimSuffix(ph, ",")
+	res, err := db().Exec(fmt.Sprintf(`INSERT INTO accounts (%s) VALUES (%s)`, strings.Join(cols, ","), ph), vals...)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	if gid != nil {
+		_, _ = db().Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, id, *gid)
+	}
+	mu.Unlock()
+	a, err := GetAccount(id)
+	mu.Lock()
+	return a, err
+}
+
+// UpdateAccount updates whitelisted columns.
+func UpdateAccount(aid int64, data map[string]interface{}) (*Account, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	var sets []string
+	var vals []interface{}
+	for _, c := range accountWriteCols {
+		if v, ok := data[c]; ok {
+			sets = append(sets, c+"=?")
+			vals = append(vals, v)
+		}
+	}
+	if len(sets) > 0 {
+		vals = append(vals, aid)
+		if _, err := db().Exec(`UPDATE accounts SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+			return nil, err
+		}
+	}
+	mu.Unlock()
+	a, err := GetAccount(aid)
+	mu.Lock()
+	return a, err
+}
+
+// DeleteAccount removes an account and its membership rows.
+func DeleteAccount(aid int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, _ = db().Exec(`DELETE FROM account_groups WHERE account_id=?`, aid)
+	_, _ = db().Exec(`DELETE FROM traffic_samples WHERE account_id=?`, aid)
+	_, err := db().Exec(`DELETE FROM accounts WHERE id=?`, aid)
+	return err
+}
+
+// SetStopReason sets stop_reason/stopped_at (reason must be one of
+// manual/threshold/schedule/idle/"").
+func SetStopReason(aid int64, reason string, now int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`UPDATE accounts SET stop_reason=?, stopped_at=? WHERE id=?`, reason, now, aid)
+	return err
+}
+
+// ClearStopReason clears the stop marker.
+func ClearStopReason(aid int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`UPDATE accounts SET stop_reason='', stopped_at=0 WHERE id=?`, aid)
+	return err
+}
+
+// ListEvictedAccountIDs returns account ids flagged evicted:<id>.
+func ListEvictedAccountIDs() (map[int64]bool, error) {
+	rows, err := queryMaps(`SELECT key FROM flags WHERE key LIKE 'evicted:%'`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]bool{}
+	for _, m := range rows {
+		var id int64
+		fmt.Sscanf(asStr(m["key"]), "evicted:%d", &id)
+		if id != 0 {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+// ---- domains ----
+
+// Domain is a row of the domains table.
+type Domain struct {
+	ID               int64  `json:"id"`
+	Name             string `json:"name"`
+	Zone             string `json:"zone"`
+	Priority         int64  `json:"priority"`
+	RecordType       string `json:"record_type"`
+	Proxied          int64  `json:"proxied"`
+	TTL              int64  `json:"ttl"`
+	CurrentAccountID *int64 `json:"current_account_id"`
+	CurrentIP        string `json:"current_ip"`
+	FallbackActive   int64  `json:"fallback_active"`
+	Enabled          int64  `json:"enabled"`
+	GroupID          *int64 `json:"group_id"`
+	CreatedAt        int64  `json:"created_at"`
+}
+
+func mapToDomain(m map[string]interface{}) Domain {
+	return Domain{
+		ID: asInt(m["id"]), Name: asStr(m["name"]), Zone: asStr(m["zone"]),
+		Priority: asInt(m["priority"]), RecordType: asStr(m["record_type"]),
+		Proxied: asInt(m["proxied"]), TTL: asInt(m["ttl"]),
+		CurrentAccountID: intPtr(m["current_account_id"]),
+		CurrentIP:        asStr(m["current_ip"]),
+		FallbackActive:   asInt(m["fallback_active"]),
+		Enabled:          asInt(m["enabled"]), GroupID: intPtr(m["group_id"]),
+		CreatedAt: asInt(m["created_at"]),
+	}
+}
+
+func ListDomains() ([]Domain, error) {
+	rows, err := queryMaps(`SELECT * FROM domains ORDER BY priority, id`)
+	if err != nil {
+		return nil, err
+	}
+	var out []Domain
+	for _, m := range rows {
+		out = append(out, mapToDomain(m))
+	}
+	return out, nil
+}
+
+func GetDomain(did int64) (*Domain, error) {
+	m, err := queryMap(`SELECT * FROM domains WHERE id=?`, did)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	d := mapToDomain(m)
+	return &d, nil
+}
+
+var domainWriteCols = []string{"name", "zone", "priority", "record_type",
+	"proxied", "ttl", "current_account_id", "current_ip", "fallback_active",
+	"enabled", "group_id"}
+
+func CreateDomain(data map[string]interface{}) (*Domain, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	cols := []string{"created_at"}
+	vals := []interface{}{time.Now().Unix()}
+	for _, c := range domainWriteCols {
+		if v, ok := data[c]; ok {
+			cols = append(cols, c)
+			vals = append(vals, v)
+		}
+	}
+	ph := strings.Repeat("?,", len(cols))
+	ph = strings.TrimSuffix(ph, ",")
+	res, err := db().Exec(fmt.Sprintf(`INSERT INTO domains (%s) VALUES (%s)`, strings.Join(cols, ","), ph), vals...)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	mu.Unlock()
+	d, err := GetDomain(id)
+	mu.Lock()
+	return d, err
+}
+
+func UpdateDomain(did int64, data map[string]interface{}) (*Domain, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	var sets []string
+	var vals []interface{}
+	for _, c := range domainWriteCols {
+		if v, ok := data[c]; ok {
+			sets = append(sets, c+"=?")
+			vals = append(vals, v)
+		}
+	}
+	if len(sets) > 0 {
+		vals = append(vals, did)
+		if _, err := db().Exec(`UPDATE domains SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+			return nil, err
+		}
+	}
+	mu.Unlock()
+	d, err := GetDomain(did)
+	mu.Lock()
+	return d, err
+}
+
+func DeleteDomain(did int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, _ = db().Exec(`DELETE FROM dns_records WHERE domain_id=?`, did)
+	_, err := db().Exec(`DELETE FROM domains WHERE id=?`, did)
+	return err
+}
+
+// BindDomainToGroup binds a domain to a group, unbinding the group's old domain.
+func BindDomainToGroup(did, gid int64) (*Domain, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := db().Exec(`UPDATE domains SET group_id=NULL WHERE group_id=?`, gid); err != nil {
+		return nil, err
+	}
+	if _, err := db().Exec(`UPDATE domains SET group_id=? WHERE id=?`, gid, did); err != nil {
+		return nil, err
+	}
+	mu.Unlock()
+	d, err := GetDomain(did)
+	mu.Lock()
+	return d, err
+}
+
+// ---- dns_records / traffic samples / jobs / webauthn ----
+
+// DNSRecord is a cached Cloudflare record.
+type DNSRecord struct {
+	ID        int64  `json:"id"`
+	DomainID  int64  `json:"domain_id"`
+	ZoneID    string `json:"zone_id"`
+	RecordID  string `json:"record_id"`
+	IP        string `json:"ip"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func UpsertDNSRecord(domainID int64, zoneID, recordID, ip string, now int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`INSERT INTO dns_records (domain_id, zone_id, record_id, ip, updated_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(domain_id) DO UPDATE SET zone_id=excluded.zone_id, record_id=excluded.record_id, ip=excluded.ip, updated_at=excluded.updated_at`,
+		domainID, zoneID, recordID, ip, now)
+	// No unique constraint on domain_id in the original schema; fall back to delete+insert.
+	if err != nil {
+		_, _ = db().Exec(`DELETE FROM dns_records WHERE domain_id=?`, domainID)
+		_, err = db().Exec(`INSERT INTO dns_records (domain_id, zone_id, record_id, ip, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			domainID, zoneID, recordID, ip, now)
+	}
+	return err
+}
+
+func GetDNSRecord(domainID int64) (*DNSRecord, error) {
+	m, err := queryMap(`SELECT * FROM dns_records WHERE domain_id=? ORDER BY id DESC LIMIT 1`, domainID)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	r := DNSRecord{ID: asInt(m["id"]), DomainID: asInt(m["domain_id"]),
+		ZoneID: asStr(m["zone_id"]), RecordID: asStr(m["record_id"]),
+		IP: asStr(m["ip"]), UpdatedAt: asInt(m["updated_at"])}
+	return &r, nil
+}
+
+// AddTrafficSample records a traffic sample.
+func AddTrafficSample(accountID int64, usedGB float64, month string, now int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`INSERT INTO traffic_samples (account_id, used_gb, month, created_at) VALUES (?, ?, ?, ?)`,
+		accountID, usedGB, month, now)
+	return err
+}
+
+// GetLatestTrafficSampleAt returns the newest sample timestamp for an account.
+func GetLatestTrafficSampleAt(accountID int64) (int64, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+	var t sql.NullInt64
+	if err := db().QueryRow(`SELECT MAX(created_at) FROM traffic_samples WHERE account_id=?`, accountID).Scan(&t); err != nil || !t.Valid {
+		return 0, false
+	}
+	return t.Int64, true
+}
+
+// Job is a background job row.
+type Job struct {
+	ID         int64                  `json:"id"`
+	Kind       string                 `json:"kind"`
+	Status     string                 `json:"status"`
+	Result     map[string]interface{} `json:"result"`
+	CreatedAt  int64                  `json:"created_at"`
+	FinishedAt int64                  `json:"finished_at"`
+}
+
+func CreateJob(kind string, now int64) (int64, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	res, err := db().Exec(`INSERT INTO jobs (kind, status, created_at) VALUES (?, 'pending', ?)`, kind, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func FinishJob(jobID int64, status string, result map[string]interface{}, now int64) error {
+	b, _ := json.Marshal(result)
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`UPDATE jobs SET status=?, result_json=?, finished_at=? WHERE id=?`, status, string(b), now, jobID)
+	return err
+}
+
+func GetJob(jobID int64) (*Job, error) {
+	m, err := queryMap(`SELECT * FROM jobs WHERE id=?`, jobID)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	j := Job{ID: asInt(m["id"]), Kind: asStr(m["kind"]), Status: asStr(m["status"]),
+		CreatedAt: asInt(m["created_at"]), FinishedAt: asInt(m["finished_at"])}
+	if s := asStr(m["result_json"]); s != "" {
+		_ = json.Unmarshal([]byte(s), &j.Result)
+	}
+	return &j, nil
+}
+
+// WebAuthnCredential is a stored passkey credential.
+type WebAuthnCredential struct {
+	ID           int64  `json:"id"`
+	CredentialID string `json:"credential_id"`
+	PublicKey    string `json:"public_key"`
+	SignCount    int64  `json:"sign_count"`
+	Transports   string `json:"transports"`
+	Label        string `json:"label"`
+	CreatedAt    int64  `json:"created_at"`
+}
+
+func ListWebAuthnCredentials() ([]WebAuthnCredential, error) {
+	rows, err := queryMaps(`SELECT * FROM webauthn_credentials ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	var out []WebAuthnCredential
+	for _, m := range rows {
+		out = append(out, WebAuthnCredential{
+			ID: asInt(m["id"]), CredentialID: asStr(m["credential_id"]),
+			PublicKey: asStr(m["public_key"]), SignCount: asInt(m["sign_count"]),
+			Transports: asStr(m["transports"]), Label: asStr(m["label"]),
+			CreatedAt: asInt(m["created_at"]),
+		})
+	}
+	return out, nil
+}
+
+func AddWebAuthnCredential(credID, pubKey string, signCount int64, transports, label string, now int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`INSERT INTO webauthn_credentials (credential_id, public_key, sign_count, transports, label, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		credID, pubKey, signCount, transports, label, now)
+	return err
+}
+
+func UpdateWebAuthnSignCount(credID string, signCount int64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`UPDATE webauthn_credentials SET sign_count=? WHERE credential_id=?`, signCount, credID)
+	return err
+}
+
+func DeleteWebAuthnCredential(credID string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := db().Exec(`DELETE FROM webauthn_credentials WHERE credential_id=?`, credID)
+	return err
+}
