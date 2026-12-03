@@ -21,7 +21,7 @@ from . import db, engine
 from .aliyun import AliyunClient, AliyunError, brief_error
 from .ddns import CloudflareClient
 from .notify import Notifier
-from .security import decrypt_secret
+from .security import decrypt_secret, secret_needs_reentry
 from . import settings as cfg
 
 log = logging.getLogger("cdt.scheduler")
@@ -240,6 +240,14 @@ def _refresh_one(a: dict, settings: dict) -> None:
     其余逻辑一律不动。"""
     secret = decrypt_secret(a.get("access_key_secret_enc") or "")
     if not a.get("access_key_id") or not secret or not a.get("instance_id"):
+        # H3：存了加密 AK 但解不开（主密钥已更换），不是“没配”，
+        # 要在日志里明确提示重新录入，而不是静默跳过。
+        if secret_needs_reentry(a.get("access_key_secret_enc") or ""):
+            log.warning(
+                "账户 %s 的 AK Secret 无法解密（主密钥已更换），"
+                "请重新录入 AccessKey Secret；本轮跳过该账户刷新",
+                a.get("name"),
+            )
         return
     try:
         client = AliyunClient(a, secret)
