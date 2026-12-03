@@ -2,9 +2,11 @@
 
 H1：非法 fixed_switch_time 不应入库、不应让调度崩溃；
 H2：DNS 同步失败不应落库为“已切换”，下轮应继续重试；
-H3：损坏的 master.key 不应被静默覆盖，备份恢复先写密钥、失败回滚。
-H4 是部署配置（去掉 docker.sock、镜像固定版本），无代码可测，
-由 release 核查覆盖（最新正式 release v2.9.2，见 PR 描述）。
+H3：损坏的 master.key 先用 master.key.bak 自动恢复；备份也没有时
+生成新密钥继续启动，旧的加密 AK 标记失效、可重新录入，不再拒绝
+启动；备份恢复先写密钥、失败回滚。
+H4 是部署配置（保留 docker.sock 与在线更新、镜像固定到 v2.9.2），
+无代码可测，由 release 核查覆盖（最新正式 release v2.9.2，见 PR 描述）。
 """
 import base64
 import os
@@ -204,20 +206,91 @@ def test_run_once_updates_domain_when_dns_succeeds(tmpdb, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# H3
+# H3（用户决定：自动备份恢复 + 无备份重建启动，两种都保留）
 # ---------------------------------------------------------------------------
 
-def test_get_master_key_refuses_damaged_key(monkeypatch, tmp_path):
+def test_get_master_key_restores_from_backup_when_corrupt(monkeypatch, tmp_path):
     from app import security
 
+    security.reset_master_key_status()
     key_path = tmp_path / "master.key"
-    key_path.write_bytes(b"short")
+    good_key = os.urandom(32)
+    key_path.write_bytes(good_key)
     monkeypatch.setattr(security.settings, "MASTER_KEY_PATH", key_path)
-    with pytest.raises(RuntimeError, match="已损坏"):
-        security.get_master_key()
-    # 损坏文件原样保留，还留了一份 .corrupt 副本，绝没有被新密钥覆盖
-    assert key_path.read_bytes() == b"short"
+    monkeypatch.setattr(security.settings, "ensure_dirs", lambda: None)
+    # 第一次读到有效密钥：自动同步备份
+    assert security.get_master_key() == good_key
+    backup_path = tmp_path / "master.key.bak"
+    assert backup_path.read_bytes() == good_key
+    import stat as _stat
+    assert _stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+    # 主文件损坏：用备份恢复，正常启动，不抛错
+    key_path.write_bytes(b"short")
+    assert security.get_master_key() == good_key
+    assert key_path.read_bytes() == good_key
     assert len(list(tmp_path.glob("master.key.corrupt-*"))) == 1
+    assert security.get_master_key_status()["status"] == "restored_from_backup"
+
+
+def test_get_master_key_regenerates_and_starts_when_no_backup(monkeypatch, tmp_path):
+    from app import security
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    security.reset_master_key_status()
+    key_path = tmp_path / "master.key"
+    monkeypatch.setattr(security.settings, "MASTER_KEY_PATH", key_path)
+    monkeypatch.setattr(security.settings, "ensure_dirs", lambda: None)
+    # 用旧密钥直接造一个密文（不经过 encrypt_secret，避免顺手写出备份）
+    old_key = os.urandom(32)
+    nonce = os.urandom(12)
+    ct = AESGCM(old_key).encrypt(nonce, b"old-secret", None)
+    enc = "aesgcm$" + base64.b64encode(nonce + ct).decode()
+    # 主文件损坏且无备份：不拒绝启动，生成新密钥
+    key_path.write_bytes(b"short")
+    new_key = security.get_master_key()
+    assert len(new_key) == 32
+    assert key_path.read_bytes() == new_key
+    assert len(list(tmp_path.glob("master.key.corrupt-*"))) == 1
+    assert security.get_master_key_status()["status"] == "regenerated"
+    # 旧密文解不开，明确标记需重新录入；重新录入后能正常加解密
+    assert security.secret_needs_reentry(enc) is True
+    assert security.decrypt_secret(enc) == ""
+    assert security.decrypt_secret(security.encrypt_secret("new-secret")) == "new-secret"
+
+
+def test_get_master_key_missing_main_restores_from_backup(monkeypatch, tmp_path):
+    from app import security
+
+    security.reset_master_key_status()
+    key_path = tmp_path / "master.key"
+    good_key = os.urandom(32)
+    (tmp_path / "master.key.bak").write_bytes(good_key)
+    monkeypatch.setattr(security.settings, "MASTER_KEY_PATH", key_path)
+    monkeypatch.setattr(security.settings, "ensure_dirs", lambda: None)
+    # 主文件缺失（误删/数据目录重建），备份有效：用备份恢复，不生成新密钥
+    assert security.get_master_key() == good_key
+    assert key_path.read_bytes() == good_key
+    assert security.get_master_key_status()["status"] == "restored_from_backup"
+
+
+def test_secret_needs_reentry_only_for_undecryptable(monkeypatch, tmp_path):
+    from app import security
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    security.reset_master_key_status()
+    key_path = tmp_path / "master.key"
+    monkeypatch.setattr(security.settings, "MASTER_KEY_PATH", key_path)
+    monkeypatch.setattr(security.settings, "ensure_dirs", lambda: None)
+    assert security.secret_needs_reentry("") is False
+    assert security.secret_needs_reentry("plain-secret") is False
+    enc = security.encrypt_secret("s3cr3t")
+    assert security.secret_needs_reentry(enc) is False
+    # 另一把密钥加密的密文：解不开，标记失效
+    other_key = os.urandom(32)
+    nonce = os.urandom(12)
+    ct = AESGCM(other_key).encrypt(nonce, b"x", None)
+    other_enc = "aesgcm$" + base64.b64encode(nonce + ct).decode()
+    assert security.secret_needs_reentry(other_enc) is True
 
 
 def test_get_master_key_creates_new_key_with_0600(monkeypatch, tmp_path):
@@ -225,6 +298,7 @@ def test_get_master_key_creates_new_key_with_0600(monkeypatch, tmp_path):
 
     from app import security
 
+    security.reset_master_key_status()
     key_path = tmp_path / "master.key"
     monkeypatch.setattr(security.settings, "MASTER_KEY_PATH", key_path)
     monkeypatch.setattr(security.settings, "ensure_dirs", lambda: None)
@@ -232,6 +306,10 @@ def test_get_master_key_creates_new_key_with_0600(monkeypatch, tmp_path):
     assert len(key) == 32
     assert key_path.read_bytes() == key
     assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+    # 新密钥创建时同步写出备份（0600），与主密钥同一把
+    backup_path = tmp_path / "master.key.bak"
+    assert backup_path.read_bytes() == key
+    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
     # 第二次读到同一把，不会重新生成
     assert security.get_master_key() == key
 
