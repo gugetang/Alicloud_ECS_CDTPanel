@@ -221,3 +221,31 @@ DNS 切换不走阿里云：Cloudflare API Token 要有对应 Zone 的 DNS 编�
 
 - [<img src="https://github.com/gugetang.png" height="28" style="border-radius:50%" alt="Alilang"> Alilang](https://github.com/gugetang)
 - [<img src="docs/assets/muse-ai-logo.jpg" height="28" alt="Muse AI"> Muse AI](https://www.muse.ai)
+
+## Go 后端（go-backend 分支，实验性）
+
+本分支在保留 Python 后端（`app/`）的同时，提供一套 Go 重写的后端，API、数据库、`master.key` 与 Python 版完全兼容，旧数据可直接用。详细说明见 [docs/go-backend.md](docs/go-backend.md)。
+
+### 构建 / 运行
+
+```bash
+go build ./...            # 编译全部
+go vet ./...              # 静态检查
+go test ./...             # 89 个测试
+go build -o cdt-server ./cmd/server
+CDT_DATA_DIR=/data CDT_LISTEN_PORT=1999 ./cdt-server
+# CDT_NO_SCHEDULER=1  # 只跑 API，不启动调度与机器人
+```
+
+Docker（多阶段构建，Go 编译成单二进制）：
+
+```bash
+docker build -t cdt-go .
+```
+
+端口 1999、数据目录 `/data`、环境变量名与 Python 版一致；在线更新保留（Docker socket 不动，镜像固定版本）。
+
+### 状态
+
+- 2026-12-03：12 个模块全部移植完成，可编译、可启动、测试 89/89 通过；WebAuthn 暂为 501 桩。
+- 未在真实 Python 数据库上做过端到端验证：部署前请先在备份的数据目录上跑一次，确认旧 AK 能解密、账户/流量/域名与 Python 版一致。
