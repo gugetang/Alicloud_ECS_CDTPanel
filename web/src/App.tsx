@@ -2155,10 +2155,10 @@ export default function App() {
   // 状态圆点排序按钮：绿/黄/灰/红（Φ14px），选中放大 1.5 倍（21px），与未选中拉开差距才看得出来。
   const StatusSortDots = ({ sort, onToggle }: { sort: SortGroup | null; onToggle: (g: SortGroup) => void }) => (
     <div className="status-sort-dots">
-      {(["green", "yellow", "gray", "red"] as SortGroup[]).map((g) => (
+      {([["green", t("在线")], ["yellow", t("排队")], ["gray", t("离队")], ["red", t("停机")]] as [SortGroup, string][]).map(([g, label]) => (
         <button key={g} type="button" className={`status-dot-btn${sort === g ? " active" : ""}`}
-          style={{ background: dotColor(g) }} title={g === "green" ? t("在线") : g === "yellow" ? t("排队") : g === "gray" ? t("离队") : t("停机")}
-          onClick={() => onToggle(g)} />
+          title={label}
+          onClick={() => onToggle(g)}><span className="status-dot" style={{ background: dotColor(g) }} />{label}</button>
       ))}
     </div>
   );
@@ -2773,15 +2773,15 @@ export default function App() {
             </div>
             <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 8px", marginTop: 8 }}>
-                <div>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
-                <div>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>
-                <div>{dotEl("gray")}{t("离队")} <b>{accounts.filter((a) => a.evicted || a.status_label === "离队").length}</b></div>
-                <div>{dotEl("red")}{t("停机")} <b>{accounts.filter((a) => a.status_dot === "red" || a.status_dot === "red_pulse").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("gray")}{t("离队")} <b>{accounts.filter((a) => a.evicted || a.status_label === "离队").length}</b></div>
+                <div style={{ whiteSpace: "nowrap" }}>{dotEl("red")}{t("停机")} <b>{accounts.filter((a) => a.status_dot === "red" || a.status_dot === "red_pulse").length}</b></div>
                 {accounts.some((a) => a.status_label === "未参与") && (
-                  <div>{dotEl("gray")}{t("未参与")} <b>{accounts.filter((a) => a.status_label === "未参与").length}</b></div>
+                  <div style={{ whiteSpace: "nowrap" }}>{dotEl("gray")}{t("未参与")} <b>{accounts.filter((a) => a.status_label === "未参与").length}</b></div>
                 )}
                 {accounts.some((a) => a.status_dot === "green_pulse") && (
-                  <div>{dotEl("green_pulse")}{t("启动中")} <b>{accounts.filter((a) => a.status_dot === "green_pulse").length}</b></div>
+                  <div style={{ whiteSpace: "nowrap" }}>{dotEl("green_pulse")}{t("启动中")} <b>{accounts.filter((a) => a.status_dot === "green_pulse").length}</b></div>
                 )}
               </div>
             </div>

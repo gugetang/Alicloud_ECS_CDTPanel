@@ -78,15 +78,15 @@ func (s *Server) oauthConfigured(st map[string]string, provider string) bool {
 	return strings.TrimSpace(sec) != ""
 }
 
-// hasLogo mirrors Python `_display_logo_path() is not None`, limited
-// to what this server can actually serve: GET /api/settings/logo
-// serves only the uploaded logo in the data dir (logoFile). The Go
-// build bundles no default logo asset (Python falls back to
-// logo/cdt-logo.svg), so an un-uploaded logo is reported as absent
-// rather than pointing the frontend at a 404 image.
+// hasLogo mirrors Python `_display_logo_path() is not None`: true
+// when an uploaded logo can be served, or when the embedded default
+// logo (repo logo/cdt-logo.svg) is available as a fallback. It drives
+// both auth/status site_logo and the public payload's settings block.
 func (s *Server) hasLogo() bool {
-	p, _ := s.logoFile()
-	return p != ""
+	if p, _ := s.logoFile(); p != "" {
+		return true
+	}
+	return len(defaultLogoSVG) > 0
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {

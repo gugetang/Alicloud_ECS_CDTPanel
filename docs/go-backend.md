@@ -107,12 +107,20 @@ Dockerfile             多阶段构建：Go 单二进制 + node 前端 + debian 
 6. **SMTP 代理握手**：按端口选握手（465 隐式 TLS / 587 STARTTLS / 25 明文），代理只做 CONNECT 隧道（与 Python 代理路径一律包 TLS 的行为不同，是 M-后端-11 的修复）。
 7. **清理测试**：Python 全量套件的 `test_cleanup_runs_only_after_time` 失败是测试本身的时间炸弹（与 Go 无关），已在 Python 分支修过，Go 的清理逻辑按模拟时间实现。
 
+## 公开状态 / 分组 / logo（与 Python 对齐，PR #85）
+
+- **公开状态**：`GET /api/public/status` 返回与 Python 相同的完整形状——每账户 `traffic_used_gb`、`billing_month_cost`/`billing_currency`、`quota_gb`、`usage_rate`、`status_dot`/`status_label`/`status_detail`、`queue_rank`，汇总 `total_used_gb`、`total_cost`（按币种）、`accounts_total`/`accounts_known`，以及 `scheduler` 块（`api_refresh_minutes` / `check_interval_minutes` / `last_run` / `paused`）和 `month`、`settings` 块。状态判定整套按 Python `_public_account`：服务中=在线（绿）、池内排队=排队中（黄）、已停机=已停机（红）、未被任何分组选中=离队（灰），另含驱逐/排除/阈值分支；圆点、标签、说明、汇总计数都由同一套逻辑算出。
+- **API 频率**：前端显示的是 `scheduler.api_refresh_minutes`（后端刷新间隔，库里是 1 分钟）；`check_interval_minutes` 是另一字段（默认 5 分钟，调度轮次间隔），前端不显示它。之前公开接口不返回 `scheduler` 块，前端 fallback 写死 5 分钟，才对不上。
+- **费用**：刷新逻辑（`internal/scheduler/refresh.go`）在 `billing_enabled=1` 时把账单快照（BSS 查询，6 小时缓存）写库；公开接口只返回库里已有的账单数据，不现场拉取。
+- **踢出分组成员**：`PUT /api/accounts/{id} {group_ids}` 经 `SetAccountGroups` 替换关系，`accounts.group_id` 跟随首个剩余分组、无分组时置 NULL；不存在的分组返回 400；成员变化后调度器 5 秒后立即重算。`DELETE /api/groups/{id}`：有绑定域名时拒绝（400），成员主分组顺延，删默认分组记 `default_group_removed`，并清理 `fixed_done:<gid>` / `last_time_switch:<gid>`。
+- **默认 logo**：`logo/cdt-logo.svg` 以 `go:embed` 编进二进制（`internal/api/assets/default-logo.svg`，与仓库文件逐字节一致，有测试防漂移）；未上传 logo 时 `GET /api/settings/logo` 返回默认 logo（200，`image/svg+xml`），`auth/status` 与公开 `settings` 的 `site_logo` 为 true，管理端 `GET /api/settings` 另有 `site_logo_default`；上传的 logo 仍优先，删除后回落到默认。
+
 ## 构建 / 运行
 
 ```bash
 go build ./...            # 编译全部
 go vet ./...              # 静态检查
-go test ./...             # 89 个测试
+go test ./...             # 106 个测试
 go build -o cdt-server ./cmd/server
 CDT_DATA_DIR=/data CDT_LISTEN_PORT=1999 ./cdt-server
 # CDT_NO_SCHEDULER=1  # 只跑 API，不启动调度与机器人

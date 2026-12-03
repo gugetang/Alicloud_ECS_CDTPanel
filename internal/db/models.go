@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -279,18 +280,98 @@ func UpdateGroup(gid int64, data map[string]interface{}) (*Group, error) {
 	return g, err
 }
 
-// DeleteGroup removes a group (members are only unlinked).
+// ErrGroupHasDomains is returned by DeleteGroup when the group still
+// has a bound domain; Python refuses the delete in that case.
+var ErrGroupHasDomains = errors.New("该分组下还有域名")
+
+// DeleteGroup removes a group (members are only unlinked, accounts are
+// never deleted), mirroring Python app/db.py delete_group:
+//   - a group with a bound domain is refused, not unlinked;
+//   - each member's primary group_id falls through to its first
+//     remaining group, or NULL when it belongs to no group;
+//   - deleting the default group (id=1) records flags
+//     .default_group_removed so it is not recreated on restart;
+//   - the group's scheduler flags (fixed_done:<gid>,
+//     last_time_switch:<gid>) are cleared so a later group reusing
+//     the id does not inherit stale switch state.
 func DeleteGroup(gid int64) error {
 	mu.Lock()
 	defer mu.Unlock()
+	var nDom int
+	if err := db().QueryRow(`SELECT COUNT(*) FROM domains WHERE group_id=?`, gid).Scan(&nDom); err != nil {
+		return err
+	}
+	if nDom > 0 {
+		return fmt.Errorf("%w，请先删除或移走其域名再删除分组（%d 个）", ErrGroupHasDomains, nDom)
+	}
+	if gid == 1 {
+		if _, err := db().Exec(`INSERT INTO flags(key, value) VALUES('default_group_removed', '1') ON CONFLICT(key) DO UPDATE SET value='1'`); err != nil {
+			return err
+		}
+	}
+	rows, err := db().Query(`SELECT account_id FROM account_groups WHERE group_id=?`, gid)
+	if err != nil {
+		return err
+	}
+	var members []int64
+	for rows.Next() {
+		var aid int64
+		if err := rows.Scan(&aid); err != nil {
+			rows.Close()
+			return err
+		}
+		members = append(members, aid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	if _, err := db().Exec(`DELETE FROM account_groups WHERE group_id=?`, gid); err != nil {
 		return err
 	}
-	if _, err := db().Exec(`UPDATE domains SET group_id=NULL WHERE group_id=?`, gid); err != nil {
-		return err
+	for _, aid := range members {
+		rest, err := accountGroupIDsLocked(aid)
+		if err != nil {
+			return err
+		}
+		var primary interface{}
+		if len(rest) > 0 {
+			primary = rest[0]
+		}
+		if _, err := db().Exec(`UPDATE accounts SET group_id=? WHERE id=?`, primary, aid); err != nil {
+			return err
+		}
 	}
-	_, err := db().Exec(`DELETE FROM groups WHERE id=?`, gid)
+	for _, key := range []string{
+		fmt.Sprintf("fixed_done:%d", gid),
+		fmt.Sprintf("last_time_switch:%d", gid),
+	} {
+		if _, err := db().Exec(`DELETE FROM flags WHERE key=?`, key); err != nil {
+			return err
+		}
+	}
+	_, err = db().Exec(`DELETE FROM groups WHERE id=?`, gid)
 	return err
+}
+
+// accountGroupIDsLocked reads one account's membership with raw SQL; it
+// must be used where mu is already held (GetAccountGroupIDs takes
+// RLock and would deadlock there).
+func accountGroupIDsLocked(aid int64) ([]int64, error) {
+	rows, err := db().Query(`SELECT group_id FROM account_groups WHERE account_id=? ORDER BY group_id`, aid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var g int64
+		if err := rows.Scan(&g); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // GroupDomain returns the domain bound to a group.
@@ -425,17 +506,49 @@ func GetAccountGroupIDs(aid int64) ([]int64, error) {
 	return out, nil
 }
 
-// SetAccountGroups replaces multi-group membership.
+// SetAccountGroups replaces multi-group membership, mirroring Python
+// app/db.py set_account_groups: the primary accounts.group_id follows
+// the first group in the list, or NULL when the account belongs to no
+// group. Unknown groups are rejected (Python: _check_group_exists)
+// instead of silently dropped by INSERT OR IGNORE.
 func SetAccountGroups(aid int64, gids []int64) error {
 	mu.Lock()
 	defer mu.Unlock()
+	seen := map[int64]bool{}
+	uniq := make([]int64, 0, len(gids))
+	for _, g := range gids {
+		if !seen[g] {
+			seen[g] = true
+			uniq = append(uniq, g)
+		}
+	}
+	for _, g := range uniq {
+		var n int
+		if err := db().QueryRow(`SELECT COUNT(*) FROM groups WHERE id=?`, g).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("分组 %d 不存在", g)
+		}
+	}
 	if _, err := db().Exec(`DELETE FROM account_groups WHERE account_id=?`, aid); err != nil {
 		return err
 	}
-	for _, g := range gids {
+	for _, g := range uniq {
 		if _, err := db().Exec(`INSERT OR IGNORE INTO account_groups (account_id, group_id) VALUES (?, ?)`, aid, g); err != nil {
 			return err
 		}
+	}
+	// Primary group follows the first remaining group; kicking the
+	// account out of its last group clears it, otherwise the stale
+	// group_id would be merged back into group_ids by the status
+	// logic (and the scheduler) and the kick would appear to fail.
+	var primary interface{}
+	if len(uniq) > 0 {
+		primary = uniq[0]
+	}
+	if _, err := db().Exec(`UPDATE accounts SET group_id=? WHERE id=?`, primary, aid); err != nil {
+		return err
 	}
 	return nil
 }
@@ -687,6 +800,25 @@ func UpdateAccount(aid int64, data map[string]interface{}) (*Account, error) {
 	if len(sets) > 0 {
 		vals = append(vals, aid)
 		if _, err := db().Exec(`UPDATE accounts SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+			return nil, err
+		}
+	}
+	// 单改主分组时也把它加进成员关系（不踢掉已有的其他分组），与
+	// Python app/db.py update_account 一致；不存在的分组拒绝。
+	// （group_id 从不由内部刷新传入，只来自 API 层。）
+	if v, ok := data["group_id"]; ok && v != nil {
+		gid, ok := toInt64(v)
+		if !ok {
+			return nil, fmt.Errorf("group_id 非法")
+		}
+		var n int
+		if err := db().QueryRow(`SELECT COUNT(*) FROM groups WHERE id=?`, gid).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("分组 %d 不存在", gid)
+		}
+		if _, err := db().Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, aid, gid); err != nil {
 			return nil, err
 		}
 	}

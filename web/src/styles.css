@@ -312,10 +312,11 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
 .view-toggle:hover { transform:scale(1.08); font-weight:600; border-color:var(--accent); }
 .view-toggle-list { border:2px solid var(--accent); padding:7px 9px; font-weight:600; color:var(--accent); }
 /* 状态圆点排序按钮：Φ5mm（约 19px），悬停与选中放大 1.08 倍（两者一样），再点恢复默认大小。 */
-.status-sort-dots { display:flex; gap:10px; align-items:center; }
-.status-dot-btn { width:14px; height:14px; border-radius:50%; border:none; padding:0; cursor:pointer; transition:transform .15s ease; }
-.status-dot-btn:hover { transform:scale(1.08); }
-.status-dot-btn.active { transform:scale(1.5); }
+.status-sort-dots { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.status-dot-btn { display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 10px; border-radius:999px; border:1px solid var(--border); background:transparent; color:var(--text); font-size:13px; cursor:pointer; transition:transform .15s ease; }
+.status-dot-btn .status-dot { width:12px; height:12px; border-radius:50%; display:inline-block; flex:none; }
+.status-dot-btn:hover { transform:scale(1.03); }
+.status-dot-btn.active { outline:2px solid var(--accent); outline-offset:1px; }
 /* 按钮悬停放大：应用全局（主按钮 / Seg / 图标按钮 / 导航 / 子标签 / OAuth /
    主题卡片），悬停时整体放大 1.08 倍，过渡 0.15s；transform 只影响视觉，
    不推开其它元素；禁用按钮不放大 */

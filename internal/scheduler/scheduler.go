@@ -1169,6 +1169,12 @@ func (a APIAdapter) Wake(_ context.Context) error {
 	return nil
 }
 
+// RequestImmediateCompare debounces 5s after a member change, then
+// forces a re-compare (see Scheduler.RequestImmediateCompare).
+func (a APIAdapter) RequestImmediateCompare() {
+	a.S.RequestImmediateCompare()
+}
+
 // Ensure APIAdapter's method set is explicit (api.SchedulerIface is
 // satisfied structurally by the api package).
 var _ = APIAdapter{}

@@ -64,15 +64,34 @@ func applyGroupIDs(aid int64, data map[string]interface{}) error {
 	return nil
 }
 
+// sameIntSet reports whether two id slices hold the same set.
+func sameIntSet(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[int64]bool, len(a))
+	for _, v := range a {
+		seen[v] = true
+	}
+	for _, v := range b {
+		if !seen[v] {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	accounts, err := db.ListAccounts()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取账户失败")
 		return
 	}
+	st, _ := s.settingsMap()
+	ctx := s.buildStatusContext(st, accounts)
 	out := make([]map[string]interface{}, 0, len(accounts))
 	for _, a := range accounts {
-		out = append(out, s.publicAccount(a))
+		out = append(out, s.publicAccountCtx(a, ctx))
 	}
 	writeOK(w, map[string]interface{}{"accounts": out})
 }
@@ -96,10 +115,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_ = applyGroupIDs(a.ID, data)
-	// group_id may have been set from group_ids; persist it.
-	if gid, ok := data["group_id"]; ok {
-		_, _ = db.UpdateAccount(a.ID, map[string]interface{}{"group_id": gid})
+	// group_ids 替换整个成员关系时 accounts.group_id 由
+	// db.SetAccountGroups 同步（首个分组或 NULL），不要再按请求体
+	// 的 group_id 覆盖——否则刚踢出的成员会被复活回原分组。
+	if err := applyGroupIDs(a.ID, data); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	a, _ = db.GetAccount(a.ID)
 	writeJSON(w, http.StatusCreated, s.publicAccount(*a))
@@ -129,14 +150,26 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "加密 AK 失败")
 		return
 	}
+	// 成员变更前后的分组集合（Python: old_gids vs 新的 group_ids，
+	// 只在真的变了时触发调度器立即重算）。必须在 UpdateAccount
+	// 之前取：单改 group_id 时它已会把新分组插进成员关系。
+	oldGids, _ := db.GetAccountGroupIDs(aid)
 	a, err := db.UpdateAccount(aid, data)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_ = applyGroupIDs(aid, data)
-	if _, ok := data["group_id"]; ok {
-		_, _ = db.UpdateAccount(aid, map[string]interface{}{"group_id": data["group_id"]})
+	if err := applyGroupIDs(aid, data); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 与上面同理：group_id 已由 db 层同步，不再按请求体覆盖。
+	if _, ok := data["group_ids"]; ok || data["group_id"] != nil {
+		if newGids, _ := db.GetAccountGroupIDs(aid); !sameIntSet(oldGids, newGids) {
+			if s.Scheduler != nil {
+				s.Scheduler.RequestImmediateCompare()
+			}
+		}
 	}
 	a, _ = db.GetAccount(aid)
 	writeOK(w, s.publicAccount(*a))

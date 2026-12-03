@@ -436,6 +436,60 @@ func TestRefreshFailureMarksTrafficUnknown(t *testing.T) {
 	}
 }
 
+func TestRefreshWritesBilling(t *testing.T) {
+	setupTestDB(t)
+	settings := testSettings()
+	settings["billing_enabled"] = "1"
+	id := addAccount(t, "bill-a", "Running", f64(10), 200)
+	defer func() { _ = db.DeleteAccount(id) }()
+	a, _ := db.GetAccount(id)
+	// Give the account credentials so refreshOne does not bail early.
+	if _, err := db.UpdateAccount(id, map[string]interface{}{
+		"access_key_id": "LTAItest", "access_key_secret_enc": "aesgcm$dummy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = db.GetAccount(id)
+	bal := 5.5
+	cloud := &fakeCloud{
+		refresh: func(db.Account) (Snapshot, error) {
+			return Snapshot{Status: "Running", PublicIP: "47.243.1.1", TrafficGB: 10,
+				Billing: &Billing{Cost: 0.12, Currency: "USD", Balance: &bal, BalanceCurrency: "USD"}}, nil
+		},
+	}
+	s := &Scheduler{Settings: settings, Cloud: cloud}
+	s.refreshOne(*a, settings)
+	after, _ := db.GetAccount(id)
+	if after.BillingMonthCost == nil || *after.BillingMonthCost != 0.12 {
+		t.Errorf("billing_month_cost = %v, want 0.12", after.BillingMonthCost)
+	}
+	if after.BillingCurrency != "USD" {
+		t.Errorf("billing_currency = %q, want USD", after.BillingCurrency)
+	}
+	if after.BillingBalance == nil || *after.BillingBalance != 5.5 {
+		t.Errorf("billing_balance = %v, want 5.5", after.BillingBalance)
+	}
+	if after.BillingUpdatedAt == 0 {
+		t.Errorf("billing_updated_at not set")
+	}
+
+	// billing_enabled=0: a refresh must not touch the billing fields.
+	settings["billing_enabled"] = "0"
+	cloud.refresh = func(db.Account) (Snapshot, error) {
+		return Snapshot{Status: "Running", PublicIP: "47.243.1.1", TrafficGB: 11,
+			Billing: &Billing{Cost: 9.99, Currency: "USD"}}, nil
+	}
+	a, _ = db.GetAccount(id)
+	s.refreshOne(*a, settings)
+	after, _ = db.GetAccount(id)
+	if after.BillingMonthCost == nil || *after.BillingMonthCost != 0.12 {
+		t.Errorf("billing disabled: billing_month_cost = %v, want unchanged 0.12", after.BillingMonthCost)
+	}
+	if after.TrafficUsedGB == nil || *after.TrafficUsedGB != 11 {
+		t.Errorf("billing disabled: traffic should still update, got %v", after.TrafficUsedGB)
+	}
+}
+
 func TestSecondsUntilNextRound(t *testing.T) {
 	s := &Scheduler{}
 	if got := s.SecondsUntilNextRound(); got != 60 {

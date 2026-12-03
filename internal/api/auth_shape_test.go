@@ -92,6 +92,9 @@ func TestAuthStatusShape(t *testing.T) {
 	s, h := testServer(t)
 
 	// 未配置时：全部为“未设置”值，前端 checkAuth 应进 setup。
+	// site_logo 例外：没上传 logo 时回退到内嵌的默认 logo
+	// （logo/cdt-logo.svg），与 Python _display_logo_path 一致，
+	// 所以 auth/status 直接就是 true。
 	got := authStatus(t, h)
 	if got["admin_configured"] != false {
 		t.Fatalf("admin_configured = %v, 期望 false", got["admin_configured"])
@@ -102,8 +105,8 @@ func TestAuthStatusShape(t *testing.T) {
 	if got["site_name"] != "CDT 面板" {
 		t.Fatalf("site_name = %v, 期望 CDT 面板", got["site_name"])
 	}
-	if got["site_logo"] != false {
-		t.Fatalf("site_logo = %v, 期望 false", got["site_logo"])
+	if got["site_logo"] != true {
+		t.Fatalf("site_logo = %v, 期望 true（默认 logo）", got["site_logo"])
 	}
 	if o := oauthMap(t, got); o["google"] != false || o["github"] != false {
 		t.Fatalf("oauth = %v, 期望 google/github 均为 false", o)

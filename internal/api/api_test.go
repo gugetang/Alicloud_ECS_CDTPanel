@@ -212,8 +212,14 @@ func TestAPI(t *testing.T) {
 	if acc["usage_rate"] != 50.0 {
 		t.Fatalf("usage_rate = %v, 期望 50", acc["usage_rate"])
 	}
-	if acc["status_dot"] != "green" {
-		t.Fatalf("status_dot = %v", acc["status_dot"])
+	// acc1: Running, traffic known, in the default group (CreateAccount
+	// falls back to the first group), not serving any domain -> queued
+	// (yellow) under Python _public_account, not green.
+	if acc["status_dot"] != "yellow" {
+		t.Fatalf("status_dot = %v, 期望 yellow（排队中）", acc["status_dot"])
+	}
+	if acc["status_label"] != "排队中" {
+		t.Fatalf("status_label = %v, 期望 排队中", acc["status_label"])
 	}
 	rec = doReq(t, h, "GET", "/api/public/status", nil, "")
 	if rec.Code != 200 {

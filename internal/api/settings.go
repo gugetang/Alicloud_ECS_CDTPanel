@@ -83,6 +83,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		mk = s.MasterKey.Status()
 	}
 	out["master_key"] = mk
+	out["site_logo_default"] = s.siteLogoDefault()
 	writeOK(w, out)
 }
 
@@ -168,13 +169,31 @@ func (s *Server) logoFile() (string, string) {
 }
 
 func (s *Server) handleGetLogo(w http.ResponseWriter, r *http.Request) {
-	p, ct := s.logoFile()
-	if p == "" {
-		writeErr(w, http.StatusNotFound, "未设置 Logo")
+	if p, ct := s.logoFile(); p != "" {
+		w.Header().Set("Content-Type", ct)
+		http.ServeFile(w, r, p)
 		return
 	}
-	w.Header().Set("Content-Type", ct)
-	http.ServeFile(w, r, p)
+	// No uploaded logo: fall back to the embedded default logo
+	// (Python: DEFAULT_LOGO logo/cdt-logo.svg) instead of 404, so a
+	// fresh deployment shows a logo without an upload.
+	if len(defaultLogoSVG) > 0 {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write(defaultLogoSVG)
+		return
+	}
+	writeErr(w, http.StatusNotFound, "未设置 Logo")
+}
+
+// siteLogoDefault mirrors Python get_settings: true only when no logo
+// was uploaded but the embedded default logo exists. The frontend
+// uses it to decide whether to show the default logo; the delete
+// button only looks at the uploaded site_logo setting.
+func (s *Server) siteLogoDefault() bool {
+	if p, _ := s.logoFile(); p != "" {
+		return false
+	}
+	return len(defaultLogoSVG) > 0
 }
 
 func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request) {
