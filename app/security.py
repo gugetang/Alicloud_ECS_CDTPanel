@@ -52,20 +52,76 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def get_master_key() -> bytes:
+_master_key_lock = threading.Lock()
+
+
+def write_master_key_atomic(key: bytes) -> None:
+    """原子写主密钥：先写同目录临时文件（0o600）再 os.replace。
+
+    直接 write_bytes 一旦写一半（进程被杀、磁盘满）就会留下一个
+    长度不足 32 字节的 master.key，旧 get_master_key 会静默覆盖它
+    （H3）。临时文件 + 原子重命名保证 master.key 要么是旧的完整密钥，
+    要么是新的完整密钥，不会出现半截文件。备份恢复（backup.py）复用。
+    """
     path = settings.MASTER_KEY_PATH
-    if path.exists():
-        raw = path.read_bytes()
-        if len(raw) >= 32:
-            return raw[:32]
     settings.ensure_dirs()
-    key = os.urandom(32)
-    path.write_bytes(key)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.chmod(path, 0o600)
+        os.write(fd, key)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(tmp, 0o600)
     except OSError:
         pass
-    return key
+    os.replace(tmp, path)
+
+
+def get_master_key() -> bytes:
+    path = settings.MASTER_KEY_PATH
+    with _master_key_lock:
+        if path.exists():
+            raw = path.read_bytes()
+            if len(raw) >= 32:
+                return raw[:32]
+            # H3：文件存在但长度不足 32 字节（写一半、磁盘损坏、备份恢复写坏）。
+            # 旧写法静默生成新密钥覆盖，之后全部 AES-GCM 加密的 AK Secret
+            # 都解不开，等于永久丢失。绝不自动覆盖：先把损坏文件留档，
+            # 再拒绝启动；损坏文件本身已无法解密，请用备份恢复主密钥。
+            try:
+                path.with_name(
+                    f"{path.name}.corrupt-{int(time.time())}").write_bytes(raw)
+            except OSError:
+                pass
+            raise RuntimeError(
+                f"主密钥文件 {path} 已损坏（仅 {len(raw)} 字节，需要 32 字节），"
+                "已拒绝自动生成新密钥覆盖它（否则全部加密 AK 将永久无法解密）。"
+                "请用备份恢复主密钥；若确认不再需要旧的加密 AK，"
+                "可删除该文件后重启生成新密钥。"
+            )
+        settings.ensure_dirs()
+        key = os.urandom(32)
+        try:
+            # O_EXCL + 0o600：多进程首次启动时只有一个能建文件，其余进程
+            # 读到已建好的密钥，不会互相覆盖；权限一步到位，没有
+            # “先按默认 umask 落盘、再 chmod”的窗口。
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raw = path.read_bytes()
+            if len(raw) >= 32:
+                return raw[:32]
+            raise RuntimeError(
+                f"主密钥文件 {path} 已损坏（仅 {len(raw)} 字节，需要 32 字节），"
+                "已拒绝自动生成新密钥覆盖它。请用备份恢复主密钥。"
+            )
+        try:
+            os.write(fd, key)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return key
 
 
 def encrypt_secret(plain: str) -> str:
