@@ -270,8 +270,22 @@ def usage_rate(used_gb: float | None, quota_gb: float) -> float | None:
 
 
 def _parse_hhmm(value: str) -> tuple[int, int]:
-    h, m = (value or "00:00").split(":")
-    return int(h), int(m)
+    """解析 HH:MM，非法值回退 (0, 0)，绝不抛错。
+
+    固定切换时刻可能来自手写配置/备份恢复等不可信输入（见 H1）：
+    旧写法对 "25:99" / "garbage" / "03:00:00" 直接抛 ValueError，
+    一轮调度整体崩掉。非法值按午夜 (0, 0) 处理，配合
+    _validate_settings / db.norm_fixed_switch_time 的入口校验，
+    非法值本就不应入库。
+    """
+    try:
+        h, m = (value or "00:00").split(":")
+        h, m = int(h), int(m)
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h, m
+    except (ValueError, AttributeError):
+        pass
+    return 0, 0
 
 
 def _eff_protection(a: AccountView, cfg: Config) -> float:
