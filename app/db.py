@@ -693,6 +693,11 @@ def _next_group_id(conn) -> int:
 def create_group(data: dict) -> dict:
     data = _norm_group_threshold(data)
     data = _norm_dynamic_interval(data)
+    if "fixed_switch_time" in data:
+        # 非法固定时刻拒绝入库（H1）：旧写法直接入库，"25:99" 之类的值
+        # 会让之后每轮调度都在 _parse_hhmm 抛错。
+        data = {**data,
+                "fixed_switch_time": norm_fixed_switch_time(data.get("fixed_switch_time"))}
     conn = connect()
     now = int(time.time())
     cols = ["name", "switch_mode", "interval_hours", "custom_interval_minutes",
@@ -762,10 +767,32 @@ def _norm_start_time(value) -> str | None:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+def norm_fixed_switch_time(value):
+    """固定切换时刻归一化：None/空 = 不填（原样返回，存 NULL/空串）；
+    合法 HH:MM 去空白后返回；其余非法值抛 ValueError，拒绝入库。
+
+    与 _norm_start_time 的“非法回退默认值”不同：这里必须拒绝，
+    因为非法值一旦入库，engine._parse_hhmm 旧写法会让每轮调度都抛错
+    （H1）；即使 _parse_hhmm 已加兜底，非法值入库仍是脏数据。
+    api._validate_settings 与 backup.restore_backup 复用本函数。
+    """
+    if value is None or value == "":
+        return value
+    v = str(value).strip()
+    if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+        return v
+    raise ValueError("fixed_switch_time 必须是 HH:MM 格式，如 03:00")
+
+
 def update_group(gid: int, data: dict) -> dict | None:
-    conn = connect()
+    # 先归一化/校验再连库：非法 fixed_switch_time 应直接报 ValueError，
+    # 不必等到写库才发现（与 create_group 一致，见 H1）。
     data = _norm_group_threshold(data)
     data = _norm_dynamic_interval(data)
+    if "fixed_switch_time" in data:
+        data = {**data,
+                "fixed_switch_time": norm_fixed_switch_time(data.get("fixed_switch_time"))}
+    conn = connect()
     allowed = ["name", "switch_mode", "interval_hours", "custom_interval_minutes",
                "interval_start_time",
                "fixed_switch_time", "switch_diff_mode", "switch_diff_gb",
