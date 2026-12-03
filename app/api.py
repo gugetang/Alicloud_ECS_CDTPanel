@@ -1439,7 +1439,9 @@ def get_settings(_: bool = Depends(_admin_required)):
 def put_settings(body: dict, _: bool = Depends(_admin_required)):
     allowed = set(db.get_settings().keys()) | {
         "cloudflare_token", "telegram_token", "email_password"}
-    data = {k: str(v) for k, v in body.items() if k in allowed}
+    # null 按空串处理：旧写法 str(None) == "None" 会入库，既非空串又非法，
+    # fixed_switch_time=null 因此变成 "None"，进而触发 H1 的调度崩溃。
+    data = {k: ("" if v is None else str(v)) for k, v in body.items() if k in allowed}
     _validate_settings(data)
     old = db.get_settings()
     new = db.set_settings(data)
@@ -1554,6 +1556,15 @@ def _validate_settings(data: dict) -> None:
     if "daily_report_time" in data and not re.fullmatch(
             r"([01]\d|2[0-3]):[0-5]\d", str(data["daily_report_time"])):
         raise HTTPException(400, "daily_report_time 必须是 HH:MM 格式")
+    if "fixed_switch_time" in data:
+        # H1：全局固定切换时刻不校验时，"25:99" / "garbage" 可直接入库，
+        # 之后每轮调度都在 engine._parse_hhmm 抛错、调度/DNS/阈值全部停摆。
+        # 空串合法（不启用固定时刻切换）。
+        try:
+            data["fixed_switch_time"] = db.norm_fixed_switch_time(
+                data["fixed_switch_time"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
     if "cleanup_time" in data:
         # 非法值不报 400，直接归一化回 03:00（见 db.norm_cleanup_time）
         data["cleanup_time"] = db.norm_cleanup_time(data["cleanup_time"])
