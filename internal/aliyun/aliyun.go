@@ -384,6 +384,21 @@ func buildSignedURL(domain string, signed map[string]string) string {
 // response body. An Aliyun error body (non-200, or Success:false) is
 // returned as *AliyunError.
 func (c *AliyunClient) doRPC(domain, version, action, region string, params map[string]string) ([]byte, error) {
+	// H-C1: like the Python SDK (which injects the client region as
+	// RegionId into every request), a caller-supplied region is
+	// injected when the params don't already set RegionId. The
+	// caller's map is copied, never mutated; an explicit RegionId
+	// always wins.
+	if region != "" {
+		if _, ok := params["RegionId"]; !ok {
+			cp := make(map[string]string, len(params)+1)
+			for k, v := range params {
+				cp[k] = v
+			}
+			cp["RegionId"] = region
+			params = cp
+		}
+	}
 	signed := signParams(c.AccessKeyID, c.Secret, action, version, params, c.now(), c.nonce())
 	req, err := http.NewRequest(http.MethodGet, buildSignedURL(domain, signed), nil)
 	if err != nil {

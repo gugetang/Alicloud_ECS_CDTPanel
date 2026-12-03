@@ -257,6 +257,11 @@ type Scheduler struct {
 	// ReportAccounts builds the daily-report account rows; nil uses
 	// the default db-based mapping.
 	ReportAccounts func(accounts []db.Account, settings map[string]string) []notify.ReportAccount
+	// AutoBackup, when set, builds a full backup and uploads it to
+	// WebDAV; nil disables the automatic backup even when it is
+	// enabled in settings. It returns the upload result (e.g.
+	// {"size": N}) for the event log.
+	AutoBackup func(ctx context.Context) (map[string]interface{}, error)
 
 	mu               sync.Mutex
 	stopCh           chan struct{}
@@ -818,6 +823,7 @@ func (s *Scheduler) RunOnce(dryRun, refresh, quiet, forceDynamic bool) (*RunResu
 	// via flags.
 	s.maybeSendDailyReport(settings, now)
 	s.maybeCleanupDaily(settings, now)
+	s.maybeAutoBackupDaily(settings, now)
 
 	result := &RunResult{
 		DryRun: false, Summary: plan.Summary, Executed: executed.Executed,
@@ -1051,6 +1057,7 @@ func (s *Scheduler) loop() {
 			continue
 		}
 		safeRun("数据清理检查", func() { s.maybeCleanupDaily(settings, now) })
+		safeRun("自动备份检查", func() { s.maybeAutoBackupDaily(settings, now) })
 		fullInterval := time.Duration(refreshMinutes(settings)) * time.Minute
 		func() {
 			defer func() {
@@ -1149,13 +1156,9 @@ func (a APIAdapter) RunOnce(_ context.Context, dryRun bool) (map[string]interfac
 	return res.ToMap(), nil
 }
 
-// RefreshCloudStatus refreshes due accounts.
-func (a APIAdapter) RefreshCloudStatus(_ context.Context) (map[string]interface{}, error) {
-	accounts, err := a.S.RefreshCloudStatus()
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"accounts": len(accounts)}, nil
+// RefreshCloudStatus refreshes due accounts and returns the updated rows.
+func (a APIAdapter) RefreshCloudStatus(_ context.Context) ([]db.Account, error) {
+	return a.S.RefreshCloudStatus()
 }
 
 // Pause toggles the scheduler_paused setting.

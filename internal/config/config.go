@@ -84,6 +84,10 @@ func DefaultSettings(tz string) map[string]string {
 		"settlement_currency": "USD", "exchange_rate_usd_cny": "6.6719",
 		"webdav_enabled": "0", "webdav_url": "", "webdav_backup_dir": "",
 		"webdav_username": "", "webdav_password": "",
+		// 自动备份（新增功能，Python 原版没有）：每天 auto_backup_time
+		// 在面板配置的时区自动上传一次完整备份到 WebDAV；默认 02:00，
+		// 与每日清理（03:00）错开。
+		"auto_backup_enabled": "0", "auto_backup_time": "02:00",
 	}
 }
 

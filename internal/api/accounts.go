@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/db"
@@ -99,7 +100,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	if name, _ := data["name"].(string); name == "" {
@@ -129,7 +130,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	aid, err := chiInt(r, "aid")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "账户 id 非法")
+		writeValidationErr(w, "账户 id 非法")
 		return
 	}
 	existing, err := db.GetAccount(aid)
@@ -143,7 +144,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	if err := s.encryptSecretField(data); err != nil {
@@ -178,7 +179,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	aid, err := chiInt(r, "aid")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "账户 id 非法")
+		writeValidationErr(w, "账户 id 非法")
 		return
 	}
 	existing, err := db.GetAccount(aid)
@@ -200,7 +201,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseReorder(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	for i, id := range ids {
@@ -215,7 +216,7 @@ func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) loadAccount(w http.ResponseWriter, r *http.Request) *db.Account {
 	aid, err := chiInt(r, "aid")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "账户 id 非法")
+		writeValidationErr(w, "账户 id 非法")
 		return nil
 	}
 	a, err := db.GetAccount(aid)
@@ -292,7 +293,22 @@ func (s *Server) handleStopAccount(w http.ResponseWriter, r *http.Request) {
 		notImplemented(w)
 		return
 	}
-	if err := s.Aliyun.StopInstance(r.Context(), a); err != nil {
+	// H-A7: Python stop_account defaults stop_charging to True
+	// (StopCharging, stops billing); False is a plain KeepCharging stop.
+	stopCharging := true
+	if data, err := decodeMap(r); err == nil {
+		if v, ok := data["stop_charging"]; ok {
+			switch t := v.(type) {
+			case bool:
+				stopCharging = t
+			case float64:
+				stopCharging = t != 0
+			case string:
+				stopCharging = t == "1" || strings.EqualFold(strings.TrimSpace(t), "true")
+			}
+		}
+	}
+	if err := s.Aliyun.StopInstance(r.Context(), a, stopCharging); err != nil {
 		writeErr(w, http.StatusBadGateway, "停止实例失败："+err.Error())
 		return
 	}
@@ -308,7 +324,7 @@ func (s *Server) handleThresholdOverride(w http.ResponseWriter, r *http.Request)
 	}
 	data, err := decodeMap(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	action, _ := data["action"].(string)
@@ -338,11 +354,18 @@ func (s *Server) handleReplaceEIP(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.Aliyun.ReplaceEIP(r.Context(), a)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "更换 EIP 失败："+err.Error())
+		// Python replace_eip raises 400 with the message as-is
+		// (including the rollback note); no extra prefix.
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	fresh, _ := db.GetAccount(a.ID)
-	out := map[string]interface{}{"ok": true, "account": s.publicAccount(*fresh)}
+	if fresh == nil {
+		fresh = a
+	}
+	// Python returns the account row plus old_ip/new_ip/dns_domains/
+	// warning, with no ok/account wrapper.
+	out := s.publicAccount(*fresh)
 	for k, v := range res {
 		out[k] = v
 	}

@@ -10,9 +10,8 @@
 // Dependencies that live in other packages (scheduler, Aliyun,
 // notifier, backup, updater, OAuth, WebDAV, bot) are injected as
 // small interfaces on Server. When one is nil the handler answers
-// 501 {"error":"Go 版尚未实现该功能"} instead of panicking.
-// WebAuthn begin/finish are 501 stubs: they need a go-webauthn
-// integration that is not wired up yet.
+// 501 {"detail":"Go 版尚未实现该功能"} instead of panicking.
+// WebAuthn begin/finish are implemented with go-webauthn (webauthn.go).
 package api
 
 import (
@@ -45,7 +44,10 @@ const NotImplemented = "Go 版尚未实现该功能"
 // SchedulerIface is the subset of the scheduler the API needs.
 type SchedulerIface interface {
 	RunOnce(ctx context.Context, dryRun bool) (map[string]interface{}, error)
-	RefreshCloudStatus(ctx context.Context) (map[string]interface{}, error)
+	// RefreshCloudStatus refreshes due accounts and returns the updated
+	// rows (H-A10: Python cloud_status returns full public account rows,
+	// not just a count).
+	RefreshCloudStatus(ctx context.Context) ([]db.Account, error)
 	Pause(ctx context.Context, paused bool) error
 	Wake(ctx context.Context) error
 	// RequestImmediateCompare asks the scheduler to re-compare group
@@ -58,7 +60,7 @@ type SchedulerIface interface {
 type AliyunIface interface {
 	RefreshAccount(ctx context.Context, a *db.Account) (map[string]interface{}, error)
 	StartInstance(ctx context.Context, a *db.Account) error
-	StopInstance(ctx context.Context, a *db.Account) error
+	StopInstance(ctx context.Context, a *db.Account, stopCharging bool) error
 	RestartInstance(ctx context.Context, a *db.Account) error
 	ReplaceEIP(ctx context.Context, a *db.Account) (map[string]interface{}, error)
 	ListRegions(ctx context.Context, site string) ([]aliyun.Region, error)
@@ -91,7 +93,10 @@ type UpdaterIface interface {
 
 // OAuthIface is the subset of the OAuth service the API needs.
 type OAuthIface interface {
-	LoginURL(provider, state string) (string, error)
+	// origin is the request-derived public origin (H-C2, Python
+	// _origin); the adapter falls back to CDT_PUBLIC_ORIGIN / the
+	// listen address when it is empty.
+	LoginURL(provider, state, origin string) (string, error)
 	HandleCallback(ctx context.Context, provider, code, state string) (string, error)
 	HasBinding(provider string) bool
 	BoundProviders() []string
@@ -247,7 +252,16 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	// H-A9: error body key is {"detail"} like Python FastAPI, so the
+	// frontend (web/src/api.ts reads d?.detail) shows the message.
+	writeJSON(w, status, map[string]string{"detail": msg})
+}
+
+// writeValidationErr writes a 422 validation error (FastAPI parity:
+// a malformed path param or request body is 422 {"detail": ...},
+// while semantic rejections stay 400).
+func writeValidationErr(w http.ResponseWriter, msg string) {
+	writeErr(w, http.StatusUnprocessableEntity, msg)
 }
 
 func writeOK(w http.ResponseWriter, v interface{}) { writeJSON(w, http.StatusOK, v) }
@@ -672,6 +686,11 @@ func (s *Server) publicAccountCtx(a db.Account, ctx *statusContext) map[string]i
 	}
 	m["quota_gb_raw"] = a.QuotaGB
 	m["quota_gb"] = quotaOf(a, ctx.settings)
+	// H-A6: raw per-account threshold (nil = follow global). The
+	// frontend decides custom-vs-follow from this field; without it
+	// every account looked "follow" and an auto-save would PUT null
+	// and silently clear a custom threshold.
+	m["protection_threshold_pct_raw"] = a.ProtectionThresholdPct
 	if r := ctx.rates[a.ID]; r != nil {
 		m["usage_rate"] = *r
 	} else {

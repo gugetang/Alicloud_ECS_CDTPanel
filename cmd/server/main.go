@@ -165,7 +165,8 @@ func (a *backupAdapter) Restore(ctx context.Context, data []byte) (map[string]in
 	for k, v := range counts {
 		restored[k] = v
 	}
-	return map[string]interface{}{"ok": true, "restored": restored}, nil
+	// Python webdav_download / backup restore answer {"ok","counts"}.
+	return map[string]interface{}{"ok": true, "counts": restored}, nil
 }
 
 // updaterAdapter adapts update.Updater to api.UpdaterIface.
@@ -205,12 +206,17 @@ type oauthAdapter struct {
 func oauthBoundKey(provider string) string { return "admin_oauth_identity:" + provider }
 
 // originBase is the public origin used for the OAuth redirect URI.
-// The api interface does not pass the request, so the origin comes
-// from CDT_PUBLIC_ORIGIN when set (required behind a reverse proxy),
-// falling back to the listen address.
-func (a *oauthAdapter) originBase() string {
+// H-C2: like Python _origin, the origin is derived from the request
+// (Origin -> same-origin Referer -> Host + X-Forwarded-Proto, public
+// domains default to https) so a reverse proxy deployment works
+// without configuration; CDT_PUBLIC_ORIGIN still wins when set
+// explicitly, and the listen address is only a last resort.
+func (a *oauthAdapter) originBase(reqOrigin string) string {
 	if v := strings.TrimSpace(os.Getenv("CDT_PUBLIC_ORIGIN")); v != "" {
 		return strings.TrimRight(v, "/")
+	}
+	if reqOrigin != "" {
+		return strings.TrimRight(reqOrigin, "/")
 	}
 	host := a.cfg.ListenHost
 	if host == "" || host == "0.0.0.0" {
@@ -219,7 +225,7 @@ func (a *oauthAdapter) originBase() string {
 	return fmt.Sprintf("http://%s:%d", host, a.cfg.ListenPort)
 }
 
-func (a *oauthAdapter) LoginURL(provider, state string) (string, error) {
+func (a *oauthAdapter) LoginURL(provider, state, origin string) (string, error) {
 	// state is caller-supplied; the service generates its own state
 	// (as Python does) and the callback consumes it, so it is ignored.
 	st, err := db.GetSettings()
@@ -230,7 +236,7 @@ func (a *oauthAdapter) LoginURL(provider, state string) (string, error) {
 	if clientID == "" {
 		return "", fmt.Errorf("未配置 %s OAuth Client ID", provider)
 	}
-	redirectURI := a.originBase() + "/api/auth/oauth/" + provider + "/callback"
+	redirectURI := a.originBase(origin) + "/api/auth/oauth/" + provider + "/callback"
 	return a.svc.LoginURL(oauth.Provider(provider), clientID, redirectURI)
 }
 
@@ -259,13 +265,20 @@ func (a *oauthAdapter) HandleCallback(ctx context.Context, provider, code, state
 	}
 	// First login binds the identity as admin; later logins must
 	// match the same identity.
+	// H-C3: the legacy single binding (admin_oauth_identity) migrates
+	// ONLY when it starts with this provider's prefix (Python
+	// _oauth_bound); a bare sub or another provider's "provider:sub"
+	// must never be copied into this channel's key, or the next login
+	// fails with identity_mismatch and locks the user out.
 	key := oauthBoundKey(provider)
 	bound := db.GetFlag(key)
 	if bound == "" {
 		if legacy := db.GetFlag("admin_oauth_identity"); legacy != "" {
-			bound = legacy
-			_ = db.SetFlag(key, legacy)
-			_ = db.DeleteFlag("admin_oauth_identity")
+			if sub, ok := strings.CutPrefix(legacy, provider+":"); ok {
+				bound = sub
+				_ = db.SetFlag(key, sub)
+				_ = db.DeleteFlag("admin_oauth_identity")
+			}
 		}
 	}
 	if bound == "" {
@@ -282,13 +295,15 @@ func (a *oauthAdapter) HasBinding(provider string) bool {
 	if db.GetFlag(oauthBoundKey(provider)) != "" {
 		return true
 	}
-	return db.GetFlag("admin_oauth_identity") != ""
+	// H-C3: a legacy binding only counts for its own provider.
+	legacy := db.GetFlag("admin_oauth_identity")
+	return strings.HasPrefix(legacy, provider+":") && len(legacy) > len(provider)+1
 }
 
 func (a *oauthAdapter) BoundProviders() []string {
 	out := []string{}
 	for _, p := range oauth.Providers {
-		if db.GetFlag(oauthBoundKey(string(p))) != "" {
+		if a.HasBinding(string(p)) {
 			out = append(out, string(p))
 		}
 	}
@@ -324,7 +339,11 @@ func (a *oauthAdapter) Unbind(provider string) error {
 	if err := db.DeleteFlag(oauthBoundKey(provider)); err != nil {
 		return err
 	}
-	_ = db.DeleteFlag("admin_oauth_identity")
+	// Only clear the legacy flag when it belongs to this provider;
+	// deleting it unconditionally would unbind the other channel.
+	if legacy := db.GetFlag("admin_oauth_identity"); strings.HasPrefix(legacy, provider+":") {
+		_ = db.DeleteFlag("admin_oauth_identity")
+	}
 	return nil
 }
 
@@ -462,6 +481,19 @@ func main() {
 				CurrentVersion: st.CurrentVersion,
 				LatestVersion:  st.LatestVersion,
 			}, nil
+		},
+		// 自动备份：每天到点把完整备份上传到 WebDAV（走手动上传同一条
+		// 路）。未配置 WebDAV 时调度器侧直接跳过并记一次事件。
+		AutoBackup: func(ctx context.Context) (map[string]interface{}, error) {
+			st, err := db.GetSettings()
+			if err != nil {
+				return nil, err
+			}
+			c, err := webdav.ClientFromSettings(st)
+			if err != nil {
+				return nil, err
+			}
+			return c.UploadBackup(backupSvc)
 		},
 	}
 	srv.Scheduler = scheduler.APIAdapter{S: sched}

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sort"
@@ -496,6 +497,52 @@ func logDailyFail(today, timeKey string, errors map[string]string, now time.Time
 
 // ---- daily cleanup ----
 
+// maybeAutoBackupDaily is a NEW feature (no Python equivalent): once a
+// day at auto_backup_time (default 02:00, in the panel's configured
+// timezone), run the injected AutoBackup (full backup + WebDAV upload)
+// and record an event. The auto_backup_done=<date> flag makes it
+// once-a-day; without WebDAV configured the run is skipped with one
+// event per day, and a failed upload is logged once per day too.
+func (s *Scheduler) maybeAutoBackupDaily(settings map[string]string, now time.Time) bool {
+	if settings["auto_backup_enabled"] != "1" {
+		return false
+	}
+	today := now.Format("2006-01-02")
+	if db.GetFlag("auto_backup_done") == today {
+		return false
+	}
+	hh, mm := parseHHMM(db.NormAutoBackupTime(settings["auto_backup_time"]))
+	if now.Hour() < hh || (now.Hour() == hh && now.Minute() < mm) {
+		return false
+	}
+	_ = db.SetFlag("auto_backup_done", today)
+	if strings.TrimSpace(settings["webdav_url"]) == "" {
+		_, _ = db.AddEvent("backup", "自动备份已跳过",
+			"已到自动备份时间，但未配置 WebDAV，跳过本次备份", nil, nil, now.Unix())
+		log.Printf("scheduler: 自动备份已跳过（未配置 WebDAV）")
+		return true
+	}
+	if s.AutoBackup == nil {
+		return true
+	}
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := s.AutoBackup(ctx)
+	if err != nil {
+		_, _ = db.AddEvent("error", "自动备份失败",
+			fmt.Sprintf("自动备份失败：%v", err), nil, nil, now.Unix())
+		log.Printf("scheduler: 自动备份失败: %v", err)
+		return true
+	}
+	size, _ := res["size"]
+	_, _ = db.AddEvent("backup", "自动备份完成",
+		fmt.Sprintf("自动备份已上传到云端（%v 字节）", size), nil, nil, now.Unix())
+	log.Printf("scheduler: 自动备份完成（%v 字节）", size)
+	return true
+}
+
 // maybeCleanupDaily mirrors Python _maybe_cleanup_daily: once a day at
 // cleanup_time (default 03:00), flag cleanup_done=<date>.
 func (s *Scheduler) maybeCleanupDaily(settings map[string]string, now time.Time) bool {
@@ -507,11 +554,12 @@ func (s *Scheduler) maybeCleanupDaily(settings map[string]string, now time.Time)
 	if now.Hour() < hh || (now.Hour() == hh && now.Minute() < mm) {
 		return false
 	}
-	result, err := db.RunCleanup(now.Unix())
+	result, err := db.RunCleanupAt(now.Unix(), now.Format("2006-01-02 15:04"))
 	if err != nil {
 		log.Printf("scheduler: 数据清理失败: %v", err)
 	} else {
-		log.Printf("scheduler: 数据清理：%v", result["pruned"])
+		log.Printf("scheduler: 数据清理：事件 %v 条、流量采样 %v 条、临时文件 %v 个",
+			result["events_deleted"], result["traffic_samples_deleted"], result["temp_files_deleted"])
 	}
 	_ = db.SetFlag("cleanup_done", today)
 	return true

@@ -237,7 +237,7 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("公开 status instance_id 未截断打码: %s", pubBody)
 	}
 
-	// 9. 日志 limit 钳制：负数 -> 1
+	// 9. 日志 limit 钳制：负数 -> 1（H-A3：裸数组，与 Python 一致）
 	for i := 0; i < 3; i++ {
 		_, _ = db.AddEvent("info", "t", "", nil, nil, 1700000000+int64(i))
 	}
@@ -245,14 +245,13 @@ func TestAPI(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("logs = %d", rec.Code)
 	}
-	if logs, ok := decode(t, rec)["logs"].([]interface{}); !ok || len(logs) != 1 {
-		t.Fatalf("logs limit=-5 应返回 1 条, 得 %v", decode(t, rec)["logs"])
+	var logsArr []interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &logsArr); err != nil || len(logsArr) != 1 {
+		t.Fatalf("logs limit=-5 应返回 1 条裸数组, 得 %s", rec.Body.String())
 	}
 
 	// 10. 未注入依赖 -> 501
 	for _, tc := range []struct{ method, path string }{
-		{"POST", "/api/auth/webauthn/authenticate/begin"},
-		{"POST", "/api/auth/webauthn/register/begin"},
 		{"POST", "/api/schedule/run"},
 		{"POST", "/api/notify/test"},
 		{"POST", "/api/update/check"},
@@ -264,7 +263,7 @@ func TestAPI(t *testing.T) {
 		if rec.Code != 501 {
 			t.Fatalf("%s %s = %d, 期望 501", tc.method, tc.path, rec.Code)
 		}
-		if decode(t, rec)["error"] != NotImplemented {
+		if decode(t, rec)["detail"] != NotImplemented {
 			t.Fatalf("%s %s 501 body 错误: %s", tc.method, tc.path, rec.Body.String())
 		}
 	}

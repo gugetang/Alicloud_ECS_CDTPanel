@@ -48,7 +48,6 @@ var (
 type MasterKey struct {
 	Path       string
 	BackupPath string
-	key        []byte
 	mu         sync.Mutex
 	// RecoveredFromBackup is set when the main key was corrupt and the
 	// backup was used instead. Callers surface this as a warning.
@@ -67,20 +66,55 @@ func NewMasterKey(path string) *MasterKey {
 	return &MasterKey{Path: path, BackupPath: path + ".bak"}
 }
 
-// backup writes an atomic 0600 copy of key.
-func (m *MasterKey) backup(key []byte) {
-	tmp := m.BackupPath + ".tmp"
+// writeFileAtomic0600 mirrors Python _write_file_atomic_0600: a
+// pid-unique temp file in the same directory, write + fsync, forced
+// chmod 0600, os.replace, and a directory fsync so the rename is
+// durable. The pid suffix also keeps cleanup (which deletes *.tmp)
+// from ever touching an in-flight temp file.
+func writeFileAtomic0600(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp := filepath.Join(dir, fmt.Sprintf(".%s.tmp-%d", filepath.Base(path), os.Getpid()))
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
-		log.Printf("security: 备份主密钥失败: %v", err)
-		return
+		return err
 	}
-	if _, err := f.Write(key); err != nil {
+	if _, err := f.Write(data); err != nil {
 		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// backup writes an atomic 0600 copy of key, unless the backup already
+// holds the same key (Python ensure_master_key_backup). Failures only
+// warn, like Python.
+func (m *MasterKey) backup(key []byte) {
+	if old, ok := readValid(m.BackupPath); ok && string(old) == string(key) {
 		return
 	}
-	f.Close()
-	if err := os.Rename(tmp, m.BackupPath); err != nil {
+	if err := writeFileAtomic0600(m.BackupPath, key); err != nil {
 		log.Printf("security: 备份主密钥失败: %v", err)
 	}
 }
@@ -99,14 +133,14 @@ func readValid(path string) ([]byte, bool) {
 //  2. main corrupt, backup valid -> restore from backup (and repair main).
 //  3. both bad -> archive the corrupt file, generate a fresh key and
 //     start anyway (Rotated=true); callers must flag accounts for AK re-entry.
+//
+// H-B8: like Python get_master_key, the key is read from disk on every
+// call — there is no in-process cache, so a rotated key file is
+// visible immediately.
 func (m *MasterKey) Get() ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.key != nil {
-		return m.key, nil
-	}
 	if key, ok := readValid(m.Path); ok {
-		m.key = key
 		m.backup(key)
 		return key, nil
 	}
@@ -115,12 +149,13 @@ func (m *MasterKey) Get() ([]byte, error) {
 	if _, err := os.Stat(m.Path); err == nil {
 		existed = true
 		// Archive the corrupt file for forensics, never silently delete it.
-		arch := fmt.Sprintf("%s.corrupt-%s", m.Path, time.Now().Format("20060102-150405"))
+		// Nanosecond suffix: two corruptions in the same second must
+		// not overwrite each other (M-B7).
+		arch := fmt.Sprintf("%s.corrupt-%d", m.Path, time.Now().UnixNano())
 		_ = os.Rename(m.Path, arch)
 		log.Printf("security: 主密钥文件已损坏，已留档为 %s", arch)
 	}
 	if key, ok := readValid(m.BackupPath); ok {
-		m.key = key
 		m.RecoveredFromBackup = true
 		if existed {
 			m.statusDetail = "主密钥文件已损坏，已用备份 master.key.bak 恢复；请检查磁盘，并重新备份。"
@@ -128,8 +163,8 @@ func (m *MasterKey) Get() ([]byte, error) {
 			m.statusDetail = "主密钥文件缺失，已用备份 master.key.bak 恢复；请检查数据目录。"
 		}
 		log.Printf("security: 主密钥已损坏，已用备份自动恢复")
-		// Repair the main file from the backup.
-		if err := os.WriteFile(m.Path, key, 0600); err != nil {
+		// Repair the main file from the backup, atomically (H-B9).
+		if err := writeFileAtomic0600(m.Path, key); err != nil {
 			log.Printf("security: 修复主密钥文件失败: %v", err)
 		}
 		return key, nil
@@ -145,7 +180,6 @@ func (m *MasterKey) Get() ([]byte, error) {
 	if err != nil {
 		// Lost a race with another process; re-read.
 		if k, ok := readValid(m.Path); ok {
-			m.key = k
 			return k, nil
 		}
 		return nil, err
@@ -154,8 +188,11 @@ func (m *MasterKey) Get() ([]byte, error) {
 		f.Close()
 		return nil, err
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return nil, err
+	}
 	f.Close()
-	m.key = key
 	m.Rotated = existed
 	m.backup(key)
 	if existed {
@@ -195,40 +232,26 @@ func (m *MasterKey) ResetStatus() {
 
 // WriteAtomic replaces the master key atomically (backup restore path).
 // The old key is kept in memory by the caller for rollback.
+// H-B9: pid-unique temp + fsync + chmod 0600 + rename, like Python.
 func (m *MasterKey) WriteAtomic(key []byte) error {
 	if len(key) < 32 {
 		return ErrKeyCorrupt
 	}
 	key = key[:32]
-	dir := filepath.Dir(m.Path)
-	tmp, err := os.CreateTemp(dir, ".master.key.*")
-	if err != nil {
+	if err := writeFileAtomic0600(m.Path, key); err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(key); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
-	}
-	tmp.Close()
-	if err := os.Chmod(tmpName, 0600); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, m.Path); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	m.mu.Lock()
-	m.key = key
-	m.mu.Unlock()
 	m.backup(key)
 	return nil
 }
 
 // EncryptSecret encrypts plaintext as "aesgcm$"+base64(nonce+ciphertext).
+// H-B7: an empty plaintext returns "" without touching the key file
+// (Python encrypt_secret: `if not plain: return ""`).
 func (m *MasterKey) EncryptSecret(plain string) (string, error) {
+	if plain == "" {
+		return "", nil
+	}
 	key, err := m.Get()
 	if err != nil {
 		return "", err

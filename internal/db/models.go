@@ -200,20 +200,228 @@ var groupWriteCols = []string{"name", "switch_mode", "interval_hours",
 	"exclusion_action", "recovery_action", "paused", "priority",
 	"dynamic_interval_minutes", "idle_action"}
 
+// ---- group normalisation (H-B4; mirrors Python app/db.py) ----
+
+// checkSwitchMode mirrors Python _check_switch_mode: nil stays nil
+// (explicit "follow"), "" means load_balance, anything else must be a
+// known mode.
+func checkSwitchMode(v interface{}) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("分组切换模式只能是 time（定时轮巡）/ load_balance（负载均衡）/ dynamic（动态切换）")
+	}
+	m := strings.ToLower(strings.TrimSpace(s))
+	if m == "" {
+		return "load_balance", nil
+	}
+	switch m {
+	case "time", "load_balance", "dynamic":
+		return m, nil
+	}
+	return nil, fmt.Errorf("分组切换模式只能是 time（定时轮巡）/ load_balance（负载均衡）/ dynamic（动态切换）")
+}
+
+// normGroupThreshold mirrors Python _norm_group_threshold: evict_ddns
+// is an alias for none, and illegal action values are rejected.
+func normGroupThreshold(data map[string]interface{}) error {
+	if v, ok := data["exclusion_action"]; ok && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("阈值动作只能是 none/stop_charging/stop（evict_ddns=none）")
+		}
+		if s == "evict_ddns" {
+			s = "none"
+			data["exclusion_action"] = s
+		}
+		switch s {
+		case "", "none", "stop", "stop_charging":
+		default:
+			return fmt.Errorf("阈值动作只能是 none/stop_charging/stop（evict_ddns=none）")
+		}
+	}
+	if v, ok := data["recovery_action"]; ok && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("恢复动作只能是 start/keep_stopped")
+		}
+		switch s {
+		case "", "start", "keep_stopped":
+		default:
+			return fmt.Errorf("恢复动作只能是 start/keep_stopped")
+		}
+	}
+	if v, ok := data["idle_action"]; ok && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("空闲动作只能是 none/stop_charging/stop")
+		}
+		switch s {
+		case "", "none", "stop", "stop_charging":
+		default:
+			return fmt.Errorf("空闲动作只能是 none/stop_charging/stop")
+		}
+	}
+	return nil
+}
+
+// normDynamicInterval mirrors Python _norm_dynamic_interval: absent or
+// illegal/<=0 means NULL; a positive value is clamped to >= 30.
+func normDynamicInterval(data map[string]interface{}) {
+	v, ok := data["dynamic_interval_minutes"]
+	if !ok || v == nil {
+		return
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		data["dynamic_interval_minutes"] = nil
+		return
+	}
+	n, ok := toInt64(v)
+	if !ok || n <= 0 {
+		data["dynamic_interval_minutes"] = nil
+		return
+	}
+	if n < 30 {
+		n = 30
+	}
+	data["dynamic_interval_minutes"] = n
+}
+
+// normStartTime mirrors Python _norm_start_time: nil/empty means NULL,
+// a valid HH:MM[:SS] is normalised to HH:MM:SS, anything else falls
+// back to 00:00:00.
+func normStartTime(v interface{}) interface{} {
+	if v == nil {
+		return nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "00:00:00"
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return "00:00:00"
+	}
+	nums := make([]int, 3)
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return "00:00:00"
+		}
+		nums[i] = n
+	}
+	if nums[0] > 23 || nums[1] > 59 || nums[2] > 59 {
+		return "00:00:00"
+	}
+	return fmt.Sprintf("%02d:%02d:%02d", nums[0], nums[1], nums[2])
+}
+
+// normPaused mirrors Python's `1 if data.get("paused") else 0`.
+func normPaused(v interface{}) int64 {
+	if toBool(v) {
+		return 1
+	}
+	return 0
+}
+
+// normFixedSwitchTimeField normalises data["fixed_switch_time"] in
+// place (nil key is deleted so the column keeps its default/NULL).
+func normFixedSwitchTimeField(data map[string]interface{}) error {
+	v, ok := data["fixed_switch_time"]
+	if !ok {
+		return nil
+	}
+	if v == nil {
+		delete(data, "fixed_switch_time")
+		return nil
+	}
+	nv, err := NormFixedSwitchTime(v)
+	if err != nil {
+		return err
+	}
+	data["fixed_switch_time"] = nv
+	return nil
+}
+
+// normIntervalStartTimeField normalises data["interval_start_time"]
+// in place (nil key is deleted).
+func normIntervalStartTimeField(data map[string]interface{}) {
+	v, ok := data["interval_start_time"]
+	if !ok {
+		return
+	}
+	nv := normStartTime(v)
+	if nv == nil {
+		delete(data, "interval_start_time")
+		return
+	}
+	data["interval_start_time"] = nv
+}
+
 // CreateGroup inserts a group with the smallest free id (Python behaviour).
 func CreateGroup(data map[string]interface{}) (*Group, error) {
-	if v, ok := data["fixed_switch_time"]; ok {
-		nv, err := NormFixedSwitchTime(v)
-		if err != nil {
-			return nil, err
+	// H-B4: Python create_group normalisation, in Python's order.
+	if err := normGroupThreshold(data); err != nil {
+		return nil, err
+	}
+	normDynamicInterval(data)
+	if err := normFixedSwitchTimeField(data); err != nil {
+		return nil, err
+	}
+	normIntervalStartTimeField(data)
+	if name := strings.TrimSpace(asStr(data["name"])); name == "" {
+		data["name"] = "未命名分组"
+	} else {
+		data["name"] = name
+	}
+	if v, ok := data["switch_mode"]; !ok || v == "" {
+		data["switch_mode"] = "load_balance"
+	} else if nv, err := checkSwitchMode(v); err != nil {
+		return nil, err
+	} else if nv == nil {
+		delete(data, "switch_mode")
+	} else {
+		data["switch_mode"] = nv
+	}
+	if v, ok := data["paused"]; ok {
+		data["paused"] = normPaused(v)
+	} else {
+		data["paused"] = int64(0)
+	}
+	// domain_id binding (Python: must exist and be unbound, then the
+	// domain row is written back). Read before taking the write lock,
+	// like the other validations.
+	var domainID *int64
+	if v, ok := data["domain_id"]; ok && v != nil {
+		id, ok := toInt64(v)
+		if !ok {
+			return nil, fmt.Errorf("domain_id 非法")
 		}
-		data["fixed_switch_time"] = nv
+		var gid sql.NullInt64
+		if err := db().QueryRow(`SELECT group_id FROM domains WHERE id=?`, id).Scan(&gid); err != nil {
+			return nil, fmt.Errorf("域名不存在")
+		}
+		if gid.Valid {
+			return nil, fmt.Errorf("该域名已被其他分组选取")
+		}
+		domainID = &id
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	tx, err := db().Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	// smallest free id
 	var id int64 = 1
-	rows, err := db().Query(`SELECT id FROM groups ORDER BY id`)
+	rows, err := tx.Query(`SELECT id FROM groups ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +433,16 @@ func CreateGroup(data map[string]interface{}) (*Group, error) {
 		}
 	}
 	rows.Close()
+	// priority is always MAX(priority)+1 (Python _next_group_id
+	// ignores any caller-supplied priority).
+	var maxP sql.NullInt64
+	if err := tx.QueryRow(`SELECT MAX(priority) FROM groups`).Scan(&maxP); err != nil {
+		return nil, err
+	}
+	data["priority"] = int64(0)
+	if maxP.Valid {
+		data["priority"] = maxP.Int64 + 1
+	}
 	cols := []string{"id", "created_at"}
 	vals := []interface{}{id, time.Now().Unix()}
 	for _, c := range groupWriteCols {
@@ -236,7 +454,15 @@ func CreateGroup(data map[string]interface{}) (*Group, error) {
 	ph := strings.Repeat("?,", len(cols))
 	ph = strings.TrimSuffix(ph, ",")
 	q := fmt.Sprintf(`INSERT INTO groups (%s) VALUES (%s)`, strings.Join(cols, ","), ph)
-	if _, err := db().Exec(q, vals...); err != nil {
+	if _, err := tx.Exec(q, vals...); err != nil {
+		return nil, err
+	}
+	if domainID != nil {
+		if _, err := tx.Exec(`UPDATE domains SET group_id=? WHERE id=?`, id, *domainID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	mu.Unlock()
@@ -245,14 +471,26 @@ func CreateGroup(data map[string]interface{}) (*Group, error) {
 	return g, err
 }
 
-// UpdateGroup updates whitelisted columns.
+// UpdateGroup updates whitelisted columns. H-B5: same Python
+// normalisation as CreateGroup for the keys that are present.
 func UpdateGroup(gid int64, data map[string]interface{}) (*Group, error) {
-	if v, ok := data["fixed_switch_time"]; ok {
-		nv, err := NormFixedSwitchTime(v)
+	if err := normGroupThreshold(data); err != nil {
+		return nil, err
+	}
+	normDynamicInterval(data)
+	if err := normFixedSwitchTimeField(data); err != nil {
+		return nil, err
+	}
+	normIntervalStartTimeField(data)
+	if v, ok := data["switch_mode"]; ok {
+		nv, err := checkSwitchMode(v)
 		if err != nil {
 			return nil, err
 		}
-		data["fixed_switch_time"] = nv
+		data["switch_mode"] = nv
+	}
+	if v, ok := data["paused"]; ok {
+		data["paused"] = normPaused(v)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -271,7 +509,15 @@ func UpdateGroup(gid int64, data map[string]interface{}) (*Group, error) {
 		return g, err
 	}
 	vals = append(vals, gid)
-	if _, err := db().Exec(`UPDATE groups SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+	tx, err := db().Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE groups SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	mu.Unlock()
@@ -297,19 +543,26 @@ var ErrGroupHasDomains = errors.New("该分组下还有域名")
 func DeleteGroup(gid int64) error {
 	mu.Lock()
 	defer mu.Unlock()
+	// H-B3: the whole delete (flags, memberships, per-member primary
+	// group, flag cleanup, group row) runs in one transaction.
+	tx, err := db().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var nDom int
-	if err := db().QueryRow(`SELECT COUNT(*) FROM domains WHERE group_id=?`, gid).Scan(&nDom); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM domains WHERE group_id=?`, gid).Scan(&nDom); err != nil {
 		return err
 	}
 	if nDom > 0 {
 		return fmt.Errorf("%w，请先删除或移走其域名再删除分组（%d 个）", ErrGroupHasDomains, nDom)
 	}
 	if gid == 1 {
-		if _, err := db().Exec(`INSERT INTO flags(key, value) VALUES('default_group_removed', '1') ON CONFLICT(key) DO UPDATE SET value='1'`); err != nil {
+		if _, err := tx.Exec(`INSERT INTO flags(key, value) VALUES('default_group_removed', '1') ON CONFLICT(key) DO UPDATE SET value='1'`); err != nil {
 			return err
 		}
 	}
-	rows, err := db().Query(`SELECT account_id FROM account_groups WHERE group_id=?`, gid)
+	rows, err := tx.Query(`SELECT account_id FROM account_groups WHERE group_id=?`, gid)
 	if err != nil {
 		return err
 	}
@@ -326,11 +579,11 @@ func DeleteGroup(gid int64) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if _, err := db().Exec(`DELETE FROM account_groups WHERE group_id=?`, gid); err != nil {
+	if _, err := tx.Exec(`DELETE FROM account_groups WHERE group_id=?`, gid); err != nil {
 		return err
 	}
 	for _, aid := range members {
-		rest, err := accountGroupIDsLocked(aid)
+		rest, err := accountGroupIDsTx(tx, aid)
 		if err != nil {
 			return err
 		}
@@ -338,7 +591,7 @@ func DeleteGroup(gid int64) error {
 		if len(rest) > 0 {
 			primary = rest[0]
 		}
-		if _, err := db().Exec(`UPDATE accounts SET group_id=? WHERE id=?`, primary, aid); err != nil {
+		if _, err := tx.Exec(`UPDATE accounts SET group_id=? WHERE id=?`, primary, aid); err != nil {
 			return err
 		}
 	}
@@ -346,12 +599,32 @@ func DeleteGroup(gid int64) error {
 		fmt.Sprintf("fixed_done:%d", gid),
 		fmt.Sprintf("last_time_switch:%d", gid),
 	} {
-		if _, err := db().Exec(`DELETE FROM flags WHERE key=?`, key); err != nil {
+		if _, err := tx.Exec(`DELETE FROM flags WHERE key=?`, key); err != nil {
 			return err
 		}
 	}
-	_, err = db().Exec(`DELETE FROM groups WHERE id=?`, gid)
-	return err
+	if _, err := tx.Exec(`DELETE FROM groups WHERE id=?`, gid); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// accountGroupIDsTx is accountGroupIDsLocked on a transaction.
+func accountGroupIDsTx(tx *sql.Tx, aid int64) ([]int64, error) {
+	rows, err := tx.Query(`SELECT group_id FROM account_groups WHERE account_id=? ORDER BY group_id`, aid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var g int64
+		if err := rows.Scan(&g); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // accountGroupIDsLocked reads one account's membership with raw SQL; it
@@ -511,9 +784,24 @@ func GetAccountGroupIDs(aid int64) ([]int64, error) {
 // the first group in the list, or NULL when the account belongs to no
 // group. Unknown groups are rejected (Python: _check_group_exists)
 // instead of silently dropped by INSERT OR IGNORE.
+// H-B3: the delete + inserts + primary update run in one transaction.
 func SetAccountGroups(aid int64, gids []int64) error {
 	mu.Lock()
 	defer mu.Unlock()
+	tx, err := db().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setAccountGroupsTx(tx, aid, gids); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setAccountGroupsTx is the transactional core of SetAccountGroups,
+// reused by UpdateAccount's group_ids branch.
+func setAccountGroupsTx(tx *sql.Tx, aid int64, gids []int64) error {
 	seen := map[int64]bool{}
 	uniq := make([]int64, 0, len(gids))
 	for _, g := range gids {
@@ -524,18 +812,18 @@ func SetAccountGroups(aid int64, gids []int64) error {
 	}
 	for _, g := range uniq {
 		var n int
-		if err := db().QueryRow(`SELECT COUNT(*) FROM groups WHERE id=?`, g).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM groups WHERE id=?`, g).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
 			return fmt.Errorf("分组 %d 不存在", g)
 		}
 	}
-	if _, err := db().Exec(`DELETE FROM account_groups WHERE account_id=?`, aid); err != nil {
+	if _, err := tx.Exec(`DELETE FROM account_groups WHERE account_id=?`, aid); err != nil {
 		return err
 	}
 	for _, g := range uniq {
-		if _, err := db().Exec(`INSERT OR IGNORE INTO account_groups (account_id, group_id) VALUES (?, ?)`, aid, g); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO account_groups (account_id, group_id) VALUES (?, ?)`, aid, g); err != nil {
 			return err
 		}
 	}
@@ -547,7 +835,7 @@ func SetAccountGroups(aid int64, gids []int64) error {
 	if len(uniq) > 0 {
 		primary = uniq[0]
 	}
-	if _, err := db().Exec(`UPDATE accounts SET group_id=? WHERE id=?`, primary, aid); err != nil {
+	if _, err := tx.Exec(`UPDATE accounts SET group_id=? WHERE id=?`, primary, aid); err != nil {
 		return err
 	}
 	return nil
@@ -595,6 +883,16 @@ func toFloat(v interface{}) (float64, bool) {
 		return t, true
 	case int64:
 		return float64(t), true
+	case *float64:
+		if t == nil {
+			return 0, false
+		}
+		return *t, true
+	case *int64:
+		if t == nil {
+			return 0, false
+		}
+		return float64(*t), true
 	case int:
 		return float64(t), true
 	case string:
@@ -684,34 +982,38 @@ func checkAccountName(name string, groupID *int64, excludeID int64) (string, err
 	return n, nil
 }
 
-// checkDailyFields mirrors Python _check_daily_fields (create path:
-// only the fields present in data are checked).
-func checkDailyFields(data map[string]interface{}) error {
-	if v, ok := data["site"]; ok && v != nil {
-		if s, ok := v.(string); ok && s != "cn" && s != "global" {
+// checkDailyEff validates the effective daily/schedule fields of an
+// account (mirrors Python _check_daily_fields). Values may be nil
+// (absent/NULL) and are then skipped, like Python's `is not None`
+// guards. eff holds the effective values: the request's, completed
+// with the current row's for an update (Python _check_daily_fields
+// with cur=old row), or the request's alone for a create.
+func checkDailyEff(eff map[string]interface{}) error {
+	if v, ok := eff["site"]; ok && v != nil {
+		if s, ok := v.(string); !ok || (s != "cn" && s != "global") {
 			return fmt.Errorf("站点只能是 cn（国内站）或 global（国际站）")
 		}
 	}
-	if v, ok := data["region"]; ok && v != nil {
-		if s, _ := v.(string); strings.TrimSpace(s) == "" {
+	if v, ok := eff["region"]; ok && v != nil {
+		if strings.TrimSpace(fmt.Sprint(v)) == "" {
 			return fmt.Errorf("区域不能为空")
 		}
 	}
-	if v, ok := data["quota_gb"]; ok && v != nil {
+	if v, ok := eff["quota_gb"]; ok && v != nil {
 		f, ok := toFloat(v)
 		if !ok || f <= 0 {
 			return fmt.Errorf("流量额度必须大于 0")
 		}
 	}
-	if v, ok := data["protection_threshold_pct"]; ok && v != nil {
+	if v, ok := eff["protection_threshold_pct"]; ok && v != nil {
 		f, ok := toFloat(v)
 		if !ok || !(f > 0 && f <= 100) {
 			return fmt.Errorf("流量保护阈值必须在 0 到 100 之间")
 		}
 	}
-	if v, ok := data["daily_schedule_enabled"]; ok && toBool(v) {
-		on, _ := data["daily_on_time"].(string)
-		off, _ := data["daily_off_time"].(string)
+	if v, ok := eff["daily_schedule_enabled"]; ok && toBool(v) {
+		on := fmt.Sprint(eff["daily_on_time"])
+		off := fmt.Sprint(eff["daily_off_time"])
 		if !fixedTimeRe.MatchString(strings.TrimSpace(on)) || !fixedTimeRe.MatchString(strings.TrimSpace(off)) {
 			return fmt.Errorf("每日开关机时间必须是 HH:MM 格式")
 		}
@@ -722,14 +1024,59 @@ func checkDailyFields(data map[string]interface{}) error {
 	return nil
 }
 
+// checkDailyFields mirrors Python _check_daily_fields (create path:
+// only the fields present in data are checked).
+func checkDailyFields(data map[string]interface{}) error {
+	return checkDailyEff(data)
+}
+
+// effectiveDailyValues builds the effective daily/schedule field map
+// for an update: the request's values, completed with the current
+// row's values for keys the request did not send (Python
+// _check_daily_fields(data, cur=old row)).
+func effectiveDailyValues(data map[string]interface{}, cur *Account) map[string]interface{} {
+	eff := map[string]interface{}{}
+	for _, k := range []string{"site", "region", "quota_gb", "protection_threshold_pct", "daily_schedule_enabled", "daily_on_time", "daily_off_time"} {
+		if v, ok := data[k]; ok {
+			eff[k] = v
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		switch k {
+		case "site":
+			eff[k] = cur.Site
+		case "region":
+			eff[k] = cur.Region
+		case "quota_gb":
+			// A nil *float64 must not become a non-nil interface
+			// value (Python: None means "skip this check").
+			if cur.QuotaGB != nil {
+				eff[k] = *cur.QuotaGB
+			}
+		case "protection_threshold_pct":
+			if cur.ProtectionThresholdPct != nil {
+				eff[k] = *cur.ProtectionThresholdPct
+			}
+		case "daily_schedule_enabled":
+			eff[k] = cur.DailyScheduleEnabled
+		case "daily_on_time":
+			eff[k] = cur.DailyOnTime
+		case "daily_off_time":
+			eff[k] = cur.DailyOffTime
+		}
+	}
+	return eff
+}
+
 // CreateAccount inserts an account.
 func CreateAccount(data map[string]interface{}) (*Account, error) {
-	mu.Lock()
-	defer mu.Unlock()
 	// Python create_account order: normalise refresh minutes, resolve
 	// the group, check the name, check the group exists, check daily
 	// fields — then insert with Python's defaults and write the
-	// primary-group membership row.
+	// primary-group membership row. Validations run before the write
+	// lock, like Python (checks outside `with _lock`).
 	normRefreshMinutes(data)
 	gid := resolveGroupID(data["group_id"])
 	if gid != nil {
@@ -761,6 +1108,14 @@ func CreateAccount(data map[string]interface{}) (*Account, error) {
 	if _, ok := data["daily_off_time"]; !ok {
 		data["daily_off_time"] = "20:00"
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	// H-B3: insert + membership row in one transaction.
+	tx, err := db().Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	cols := []string{"created_at"}
 	vals := []interface{}{time.Now().Unix()}
 	for _, c := range accountWriteCols {
@@ -771,13 +1126,18 @@ func CreateAccount(data map[string]interface{}) (*Account, error) {
 	}
 	ph := strings.Repeat("?,", len(cols))
 	ph = strings.TrimSuffix(ph, ",")
-	res, err := db().Exec(fmt.Sprintf(`INSERT INTO accounts (%s) VALUES (%s)`, strings.Join(cols, ","), ph), vals...)
+	res, err := tx.Exec(fmt.Sprintf(`INSERT INTO accounts (%s) VALUES (%s)`, strings.Join(cols, ","), ph), vals...)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	if gid != nil {
-		_, _ = db().Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, id, *gid)
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, id, *gid); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	mu.Unlock()
 	a, err := GetAccount(id)
@@ -785,27 +1145,22 @@ func CreateAccount(data map[string]interface{}) (*Account, error) {
 	return a, err
 }
 
-// UpdateAccount updates whitelisted columns.
+// UpdateAccount updates whitelisted columns. H-B5: Python
+// update_account validation, in Python's order — refresh-minutes
+// normalisation (0/illegal -> NULL), group existence, name uniqueness
+// within the (new) group excluding self, daily-field checks with the
+// old row completing un-sent fields — and a group_ids value replaces
+// the whole membership (Python db.py:1100-1101), instead of being
+// silently dropped.
 func UpdateAccount(aid int64, data map[string]interface{}) (*Account, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	var sets []string
-	var vals []interface{}
-	for _, c := range accountWriteCols {
-		if v, ok := data[c]; ok {
-			sets = append(sets, c+"=?")
-			vals = append(vals, v)
-		}
+	cur, err := GetAccount(aid)
+	if err != nil {
+		return nil, err
 	}
-	if len(sets) > 0 {
-		vals = append(vals, aid)
-		if _, err := db().Exec(`UPDATE accounts SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
-			return nil, err
-		}
+	if cur == nil {
+		return nil, fmt.Errorf("账户不存在")
 	}
-	// 单改主分组时也把它加进成员关系（不踢掉已有的其他分组），与
-	// Python app/db.py update_account 一致；不存在的分组拒绝。
-	// （group_id 从不由内部刷新传入，只来自 API 层。）
+	normRefreshMinutes(data)
 	if v, ok := data["group_id"]; ok && v != nil {
 		gid, ok := toInt64(v)
 		if !ok {
@@ -818,9 +1173,81 @@ func UpdateAccount(aid int64, data map[string]interface{}) (*Account, error) {
 		if n == 0 {
 			return nil, fmt.Errorf("分组 %d 不存在", gid)
 		}
-		if _, err := db().Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, aid, gid); err != nil {
+	}
+	if v, ok := data["name"]; ok {
+		gid := cur.GroupID
+		if gv, ok := data["group_id"]; ok && gv != nil {
+			if id, ok := toInt64(gv); ok {
+				gid = &id
+			}
+		}
+		name, err := checkAccountName(asStr(v), gid, aid)
+		if err != nil {
 			return nil, err
 		}
+		data["name"] = name
+	}
+	if err := checkDailyEff(effectiveDailyValues(data, cur)); err != nil {
+		return nil, err
+	}
+	var groupIDs []int64
+	hasGroupIDs := false
+	if v, ok := data["group_ids"]; ok && v != nil {
+		hasGroupIDs = true
+		arr, _ := v.([]interface{})
+		if arr == nil {
+			return nil, fmt.Errorf("group_ids 非法")
+		}
+		for _, item := range arr {
+			if item == nil {
+				continue
+			}
+			id, ok := toInt64(item)
+			if !ok {
+				return nil, fmt.Errorf("group_ids 非法")
+			}
+			groupIDs = append(groupIDs, id)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// H-B3: column update + group_id membership + group_ids
+	// replacement in one transaction.
+	tx, err := db().Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var sets []string
+	var vals []interface{}
+	for _, c := range accountWriteCols {
+		if v, ok := data[c]; ok {
+			sets = append(sets, c+"=?")
+			vals = append(vals, v)
+		}
+	}
+	if len(sets) > 0 {
+		vals = append(vals, aid)
+		if _, err := tx.Exec(`UPDATE accounts SET `+strings.Join(sets, ",")+` WHERE id=?`, vals...); err != nil {
+			return nil, err
+		}
+	}
+	// 单改主分组时也把它加进成员关系（不踢掉已有的其他分组），与
+	// Python app/db.py update_account 一致；不存在的分组拒绝。
+	// （group_id 从不由内部刷新传入，只来自 API 层。）
+	if v, ok := data["group_id"]; ok && v != nil {
+		gid, _ := toInt64(v)
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO account_groups(account_id, group_id) VALUES(?, ?)`, aid, gid); err != nil {
+			return nil, err
+		}
+	}
+	if hasGroupIDs {
+		if err := setAccountGroupsTx(tx, aid, groupIDs); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	mu.Unlock()
 	a, err := GetAccount(aid)
@@ -988,10 +1415,19 @@ func DeleteDomain(did int64) error {
 func BindDomainToGroup(did, gid int64) (*Domain, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if _, err := db().Exec(`UPDATE domains SET group_id=NULL WHERE group_id=?`, gid); err != nil {
+	// H-B3: both updates in one transaction.
+	tx, err := db().Begin()
+	if err != nil {
 		return nil, err
 	}
-	if _, err := db().Exec(`UPDATE domains SET group_id=? WHERE id=?`, gid, did); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE domains SET group_id=NULL WHERE group_id=?`, gid); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE domains SET group_id=? WHERE id=?`, gid, did); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	mu.Unlock()
@@ -1012,23 +1448,31 @@ type DNSRecord struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
+// UpsertDNSRecord writes a cached Cloudflare record. H-B6: like
+// Python db.py upsert_dns_record, this is a plain select-then-update
+// (or insert) — the old ON CONFLICT(domain_id) was dead code because
+// dns_records never had a domain_id unique constraint, so every
+// refresh appended a new row. (InitDB now creates that index, but
+// the explicit upsert stays the source of truth.)
 func UpsertDNSRecord(domainID int64, zoneID, recordID, ip string, now int64) error {
 	mu.Lock()
 	defer mu.Unlock()
-	_, err := db().Exec(`INSERT INTO dns_records (domain_id, zone_id, record_id, ip, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(domain_id) DO UPDATE SET zone_id=excluded.zone_id, record_id=excluded.record_id, ip=excluded.ip, updated_at=excluded.updated_at`,
-		domainID, zoneID, recordID, ip, now)
-	// No unique constraint on domain_id in the original schema; fall back to delete+insert.
-	if err != nil {
-		_, _ = db().Exec(`DELETE FROM dns_records WHERE domain_id=?`, domainID)
-		_, err = db().Exec(`INSERT INTO dns_records (domain_id, zone_id, record_id, ip, updated_at) VALUES (?, ?, ?, ?, ?)`,
-			domainID, zoneID, recordID, ip, now)
+	var id int64
+	err := db().QueryRow(`SELECT id FROM dns_records WHERE domain_id=?`, domainID).Scan(&id)
+	if err == nil {
+		_, err = db().Exec(`UPDATE dns_records SET zone_id=?, record_id=?, ip=?, updated_at=? WHERE id=?`,
+			zoneID, recordID, ip, now, id)
+		return err
 	}
+	_, err = db().Exec(`INSERT INTO dns_records (domain_id, zone_id, record_id, ip, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		domainID, zoneID, recordID, ip, now)
 	return err
 }
 
 func GetDNSRecord(domainID int64) (*DNSRecord, error) {
-	m, err := queryMap(`SELECT * FROM dns_records WHERE domain_id=? ORDER BY id DESC LIMIT 1`, domainID)
+	// H-B6: no ORDER BY — Python get_dns_record takes the first row
+	// (the oldest), and with the unique index there is one row anyway.
+	m, err := queryMap(`SELECT * FROM dns_records WHERE domain_id=? LIMIT 1`, domainID)
 	if err != nil || m == nil {
 		return nil, err
 	}

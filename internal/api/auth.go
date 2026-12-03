@@ -95,7 +95,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		AdminName string `json:"admin_name"`
 	}
 	if err := decodeBody(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	if len(body.Password) < 6 {
@@ -148,7 +148,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password  string `json:"password"`
 	}
 	if err := decodeBody(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	st, err := s.settingsMap()
@@ -162,30 +162,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusTooManyRequests, "登录失败次数过多，请 15 分钟后再试")
 			return
 		}
-		writeErr(w, http.StatusUnauthorized, "密码错误")
+		writeErr(w, http.StatusUnauthorized, "账号或密码错误")
 	}
+	// H-A1: no admin password set yet — Python returns 400
+	// "尚未设置管理员密码" instead of issuing a session.
 	if hash == "" {
-		// No admin password set: login is meaningless; treat as open.
-		// Still require a session token to be issued for consistency.
-		tok := security.NewSession()
-		setSessionCookie(w, tok)
-		writeOK(w, map[string]interface{}{"ok": true, "token": tok})
+		writeErr(w, http.StatusBadRequest, "尚未设置管理员密码")
 		return
+	}
+	// H-A2: Python checks the admin name first (strict equality,
+	// empty username never passes when a name is configured) and
+	// then the password; both failures share one message.
+	if name := adminName(); name != "" {
+		given := strings.TrimSpace(body.Username)
+		if given == "" {
+			given = strings.TrimSpace(body.AdminName)
+		}
+		if given != name {
+			fail()
+			return
+		}
 	}
 	if !security.VerifyPassword(body.Password, hash) {
 		fail()
 		return
-	}
-	// If an admin name is set, the username must match it.
-	if name := adminName(); name != "" {
-		given := body.Username
-		if given == "" {
-			given = body.AdminName
-		}
-		if given != "" && given != name {
-			fail()
-			return
-		}
 	}
 	security.ClearLoginFails(ip)
 	tok := security.NewSession()
@@ -211,7 +211,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		Current string `json:"current_password"`
 	}
 	if err := decodeBody(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体非法")
+		writeValidationErr(w, "请求体非法")
 		return
 	}
 	if body.OldPassword == "" {
@@ -257,7 +257,7 @@ func (s *Server) handleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider := chi.URLParam(r, "provider")
-	url, err := s.OAuth.LoginURL(provider, r.URL.Query().Get("state"))
+	url, err := s.OAuth.LoginURL(provider, r.URL.Query().Get("state"), OriginFromRequest(r))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "获取 OAuth 授权地址失败")
 		return
@@ -294,25 +294,9 @@ func (s *Server) handleOAuthUnbind(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- WebAuthn ----
-// begin/finish are 501 stubs: they need a go-webauthn integration
-// (challenge store + credential verification) that is not wired up yet.
-// List/delete work against the stored credentials table.
-
-func (s *Server) handleWebAuthnAuthenticateBegin(w http.ResponseWriter, r *http.Request) {
-	notImplemented(w)
-}
-
-func (s *Server) handleWebAuthnAuthenticateFinish(w http.ResponseWriter, r *http.Request) {
-	notImplemented(w)
-}
-
-func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Request) {
-	notImplemented(w)
-}
-
-func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request) {
-	notImplemented(w)
-}
+// Implemented with go-webauthn in webauthn.go (H-A8): register /
+// authenticate begin/finish are real; list/delete read the stored
+// credentials table.
 
 func (s *Server) handleWebAuthnList(w http.ResponseWriter, r *http.Request) {
 	creds, err := db.ListWebAuthnCredentials()

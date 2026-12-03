@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/config"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/db"
 )
 
-// backupData is the export/restore document shape.
+// backupData is the export/restore document shape. Version accepts
+// both the local export's string ("0.1.0") and the backup service's
+// numeric version (1), so either producer's file restores here.
 type backupData struct {
-	Version    string                   `json:"version"`
+	Version    interface{}              `json:"version"`
 	ExportedAt int64                    `json:"exported_at"`
 	Settings   map[string]string        `json:"settings"`
 	Groups     []map[string]interface{} `json:"groups"`
@@ -142,7 +146,7 @@ func (s *Server) restoreLocal(data []byte) (map[string]interface{}, error) {
 	}
 	return map[string]interface{}{
 		"ok": true,
-		"restored": map[string]int{
+		"counts": map[string]int{
 			"groups": len(doc.Groups), "accounts": len(doc.Accounts), "domains": domainCount,
 		},
 	}, nil
@@ -286,8 +290,47 @@ func (s *Server) handleWebDAVDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "WebDAV 下载失败："+err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	// H-A11: Python downloads the backup and restores it wholesale
+	// (returning {"ok":true,"counts":...} + a "云端恢复" event) — it
+	// does NOT just hand the file bytes back as an attachment.
+	var res map[string]interface{}
+	if s.Backup != nil {
+		res, err = s.Backup.Restore(r.Context(), data)
+	} else {
+		res, err = s.restoreLocal(data)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "恢复备份失败："+err.Error())
+		return
+	}
+	counts, _ := res["counts"]
+	_, _ = db.AddEvent("info", "云端恢复", "已从 WebDAV 恢复备份："+formatCounts(counts), nil, nil, time.Now().Unix())
+	writeOK(w, map[string]interface{}{"ok": true, "counts": counts})
+}
+
+// formatCounts renders a counts map as "accounts 1 条、domains 2 条"
+// (Python webdav_download event detail), keys sorted for stability.
+func formatCounts(counts interface{}) string {
+	m, _ := counts.(map[string]interface{})
+	if m == nil {
+		if mi, ok := counts.(map[string]int); ok {
+			m = make(map[string]interface{}, len(mi))
+			for k, v := range mi {
+				m[k] = v
+			}
+		}
+	}
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %v 条", k, m[k]))
+	}
+	return strings.Join(parts, "、")
 }

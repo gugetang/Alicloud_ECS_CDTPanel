@@ -16,10 +16,14 @@ import (
 // fakeAliyun implements AliyunIface with canned region results for
 // shape tests. Unused methods fail loudly instead of panicking.
 type fakeAliyun struct {
-	regions     []aliyun.Region
-	regionsErr  error
-	discover    map[string]interface{}
-	discoverErr error
+	regions          []aliyun.Region
+	regionsErr       error
+	discover         map[string]interface{}
+	discoverErr      error
+	lastStopCharging bool
+	stopErr          error
+	replaceRes       map[string]interface{}
+	replaceErr       error
 }
 
 func (f *fakeAliyun) RefreshAccount(ctx context.Context, a *db.Account) (map[string]interface{}, error) {
@@ -30,8 +34,9 @@ func (f *fakeAliyun) StartInstance(ctx context.Context, a *db.Account) error {
 	return fmt.Errorf("unused")
 }
 
-func (f *fakeAliyun) StopInstance(ctx context.Context, a *db.Account) error {
-	return fmt.Errorf("unused")
+func (f *fakeAliyun) StopInstance(ctx context.Context, a *db.Account, stopCharging bool) error {
+	f.lastStopCharging = stopCharging
+	return f.stopErr
 }
 
 func (f *fakeAliyun) RestartInstance(ctx context.Context, a *db.Account) error {
@@ -39,6 +44,12 @@ func (f *fakeAliyun) RestartInstance(ctx context.Context, a *db.Account) error {
 }
 
 func (f *fakeAliyun) ReplaceEIP(ctx context.Context, a *db.Account) (map[string]interface{}, error) {
+	if f.replaceErr != nil {
+		return nil, f.replaceErr
+	}
+	if f.replaceRes != nil {
+		return f.replaceRes, nil
+	}
 	return nil, fmt.Errorf("unused")
 }
 
