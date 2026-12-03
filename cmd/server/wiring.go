@@ -232,37 +232,64 @@ func (c *cloudAdapter) ReplaceEIP(ctx context.Context, a *db.Account) (map[strin
 
 // ListRegions implements api.AliyunIface. Without credentials the live
 // call cannot be authenticated, so the builtin fallback list is used
-// (mirrors Python's failure fallback).
-func (c *cloudAdapter) ListRegions(ctx context.Context, site string) ([]string, error) {
+// (mirrors Python's failure fallback) — returned as region objects
+// ({region_id, local_name, endpoint}), not bare IDs, so the frontend
+// dropdown can read local_name.
+func (c *cloudAdapter) ListRegions(ctx context.Context, site string) ([]aliyun.Region, error) {
 	_ = ctx
 	_ = site
-	var out []string
-	for _, r := range aliyun.BuiltinRegions {
-		out = append(out, r.RegionID)
-	}
-	return out, nil
+	return append([]aliyun.Region(nil), aliyun.BuiltinRegions...), nil
 }
 
-// DiscoverRegions implements api.AliyunIface.
+// DiscoverRegions implements api.AliyunIface, mirroring Python
+// aliyun_discover_regions: full region objects in "all", owned ones
+// (with owned:true) in "owned". A DescribeRegions failure is an error
+// so the handler answers 502 + fallback_regions (Python
+// _regions_error); it is not silently replaced with the builtin list.
 func (c *cloudAdapter) DiscoverRegions(ctx context.Context, akID, secret, site string) (map[string]interface{}, error) {
 	_ = ctx
 	cl := c.clientForKeys(akID, secret, "cn-hongkong", "", site)
-	owned, err := cl.DiscoverInstanceRegions(nil)
+	regions, err := cl.DescribeRegions()
 	if err != nil {
 		return nil, err
 	}
-	regions, err := cl.DescribeRegions()
-	var all []string
+	ownedIDs, err := cl.DiscoverInstanceRegions(regions)
 	if err != nil {
-		for _, r := range aliyun.BuiltinRegions {
-			all = append(all, r.RegionID)
-		}
-	} else {
-		for _, r := range regions {
-			all = append(all, r.RegionID)
-		}
+		return nil, err
 	}
-	return map[string]interface{}{"owned": owned, "all": all, "source": "aliyun"}, nil
+	if regions == nil {
+		regions = []aliyun.Region{}
+	}
+	return map[string]interface{}{
+		"owned":  ownedRegionViews(regions, ownedIDs),
+		"all":    regions,
+		"source": "aliyun",
+	}, nil
+}
+
+// ownedRegionViews merges owned region IDs onto the full region list,
+// mirroring Python aliyun_discover_regions: known regions gain
+// owned:true; IDs missing from the full list get a minimal entry
+// ({region_id, local_name: id, endpoint: "", owned: true}).
+func ownedRegionViews(regions []aliyun.Region, ownedIDs []string) []map[string]interface{} {
+	byID := make(map[string]aliyun.Region, len(regions))
+	for _, r := range regions {
+		byID[r.RegionID] = r
+	}
+	owned := make([]map[string]interface{}, 0, len(ownedIDs))
+	for _, rid := range ownedIDs {
+		if r, ok := byID[rid]; ok {
+			owned = append(owned, map[string]interface{}{
+				"region_id": r.RegionID, "local_name": r.LocalName,
+				"endpoint": r.Endpoint, "owned": true,
+			})
+			continue
+		}
+		owned = append(owned, map[string]interface{}{
+			"region_id": rid, "local_name": rid, "endpoint": "", "owned": true,
+		})
+	}
+	return owned
 }
 
 // FindInstanceRegion implements api.AliyunIface.

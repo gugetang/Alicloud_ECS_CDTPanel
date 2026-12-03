@@ -28,6 +28,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/aliyun"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/config"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/db"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/security"
@@ -54,7 +55,7 @@ type AliyunIface interface {
 	StopInstance(ctx context.Context, a *db.Account) error
 	RestartInstance(ctx context.Context, a *db.Account) error
 	ReplaceEIP(ctx context.Context, a *db.Account) (map[string]interface{}, error)
-	ListRegions(ctx context.Context, site string) ([]string, error)
+	ListRegions(ctx context.Context, site string) ([]aliyun.Region, error)
 	DiscoverRegions(ctx context.Context, accessKeyID, accessKeySecret, site string) (map[string]interface{}, error)
 	FindInstanceRegion(ctx context.Context, instanceID, accessKeyID, accessKeySecret, site string) (map[string]interface{}, error)
 }

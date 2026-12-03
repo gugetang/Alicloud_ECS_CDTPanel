@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/aliyun"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/config"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/db"
 )
@@ -182,12 +183,31 @@ func (s *Server) handleAliyunRegions(w http.ResponseWriter, r *http.Request) {
 	}
 	data, _ := decodeMap(r)
 	site, _ := data["site"].(string)
+	if site == "" {
+		site = "global"
+	}
 	regions, err := s.Aliyun.ListRegions(r.Context(), site)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "获取地域列表失败："+err.Error())
+		writeRegionsError(w, err)
 		return
 	}
-	writeOK(w, map[string]interface{}{"regions": regions})
+	if regions == nil {
+		regions = []aliyun.Region{}
+	}
+	// Python aliyun_regions 返回 {"site", "regions": [{region_id,
+	// local_name, endpoint}], "source"}；regions 是对象数组而非
+	// 字符串数组（前端下拉读 r.region_id / r.local_name）。
+	// 当前实现无凭据可调 live 接口，返回内置列表，source 如实写 builtin。
+	writeOK(w, map[string]interface{}{"site": site, "regions": regions, "source": "builtin"})
+}
+
+// writeRegionsError mirrors Python _regions_error: 502 + detail +
+// fallback_regions（内置对象数组），前端回退到内置列表。
+func writeRegionsError(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusBadGateway, map[string]interface{}{
+		"detail":           "阿里云区域查询失败：" + err.Error(),
+		"fallback_regions": aliyun.BuiltinRegions,
+	})
 }
 
 func (s *Server) handleAliyunDiscoverRegions(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +223,7 @@ func (s *Server) handleAliyunDiscoverRegions(w http.ResponseWriter, r *http.Requ
 	res, err := s.Aliyun.DiscoverRegions(r.Context(),
 		strVal(data["access_key_id"]), strVal(data["access_key_secret"]), strVal(data["site"]))
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "发现地域失败："+err.Error())
+		writeRegionsError(w, err)
 		return
 	}
 	writeOK(w, res)

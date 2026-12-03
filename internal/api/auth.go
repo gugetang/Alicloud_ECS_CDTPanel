@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -20,19 +21,72 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取设置失败")
 		return
 	}
-	providers := []string{}
-	if s.OAuth != nil {
-		providers = s.OAuth.BoundProviders()
+	// 返回形状对齐 Python app/api.py auth_status，前端直接读这些字段：
+	// checkAuth 以 admin_configured 为准决定是否进 setup 界面
+	// （App.tsx），登录卡片读 site_name / site_logo / webauthn，
+	// OAuth 按钮的 disabled 取 oauth.google / oauth.github。
+	// 旧 Go 形状缺这些字段时 admin_configured 为 undefined（恒进
+	// setup）、info.oauth 缺失（OAuth 按钮恒置灰）。
+	siteName := strings.TrimSpace(st["site_name"])
+	if siteName == "" {
+		siteName = "CDT 面板"
 	}
 	creds, _ := db.ListWebAuthnCredentials()
 	writeOK(w, map[string]interface{}{
-		"logged_in":       s.isAuthenticated(r),
-		"has_password":    adminPasswordHash(st) != "",
-		"has_oauth":       s.hasOAuthBinding(st),
-		"oauth_providers": providers,
-		"webauthn_count":  len(creds),
-		"is_setup":        adminPasswordHash(st) != "" || s.hasOAuthBinding(st),
+		"admin_configured": adminPasswordHash(st) != "" || anyOAuthBound(),
+		"admin_name":       adminName(),
+		"site_name":        siteName,
+		"site_logo":        s.hasLogo(),
+		"oauth": map[string]bool{
+			"google": s.oauthConfigured(st, "google"),
+			"github": s.oauthConfigured(st, "github"),
+		},
+		"webauthn": len(creds) > 0,
 	})
+}
+
+// anyOAuthBound mirrors Python _any_oauth_bound: any bound OAuth
+// identity counts — a per-provider key (admin_oauth_identity:<provider>)
+// or the legacy single admin_oauth_identity flag.
+func anyOAuthBound() bool {
+	if db.GetFlag("admin_oauth_identity") != "" {
+		return true
+	}
+	for _, p := range []string{"google", "github"} {
+		if db.GetFlag("admin_oauth_identity:"+p) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// oauthConfigured mirrors Python _oauth_configured: the provider is
+// usable when its client ID is set and the stored client secret
+// decrypts to a non-empty value. The secret may be stored encrypted
+// by Python (aesgcm$) or plaintext by Go; DecryptSecret handles both.
+func (s *Server) oauthConfigured(st map[string]string, provider string) bool {
+	if strings.TrimSpace(st[provider+"_oauth_client_id"]) == "" {
+		return false
+	}
+	sec := strings.TrimSpace(st[provider+"_oauth_client_secret"])
+	if sec == "" {
+		return false
+	}
+	if s.MasterKey != nil {
+		sec = s.MasterKey.DecryptSecret(sec)
+	}
+	return strings.TrimSpace(sec) != ""
+}
+
+// hasLogo mirrors Python `_display_logo_path() is not None`, limited
+// to what this server can actually serve: GET /api/settings/logo
+// serves only the uploaded logo in the data dir (logoFile). The Go
+// build bundles no default logo asset (Python falls back to
+// logo/cdt-logo.svg), so an un-uploaded logo is reported as absent
+// rather than pointing the frontend at a 404 image.
+func (s *Server) hasLogo() bool {
+	p, _ := s.logoFile()
+	return p != ""
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
@@ -266,17 +320,18 @@ func (s *Server) handleWebAuthnList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取凭证失败")
 		return
 	}
+	// Python webauthn_list 返回裸数组；前端 loadCreds 里
+	// setCreds(await get(...)) 后直接 creds.map，包一层
+	// {"credentials": [...]} 会让 .map 崩掉。字段也与 Python 一致。
 	out := make([]map[string]interface{}, 0, len(creds))
 	for _, c := range creds {
 		out = append(out, map[string]interface{}{
 			"credential_id": c.CredentialID,
 			"label":         c.Label,
-			"transports":    c.Transports,
-			"sign_count":    c.SignCount,
 			"created_at":    c.CreatedAt,
 		})
 	}
-	writeOK(w, map[string]interface{}{"credentials": out})
+	writeOK(w, out)
 }
 
 func (s *Server) handleWebAuthnDelete(w http.ResponseWriter, r *http.Request) {
