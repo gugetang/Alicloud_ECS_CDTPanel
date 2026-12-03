@@ -35,11 +35,18 @@ def _at(day, hh, mm):
 
 
 def _old_event(dbmod, kind="test", detail="", days_old=100):
-    """直接插一条 days_old 天前的事件（add_event 只会写当前时间）。"""
+    """直接插一条 days_old 天前的事件（add_event 只会写当前时间）。
+
+    注意：必须以用例里的模拟时间 2026-11-23 为基准，而不是真实 wall clock。
+    清理按模拟时间算 90 天保留期；真实时间超过 2026-12-03 03:00（模拟时间
+    +10 天）后，用 time.time() 算出的“100 天前”就不再早于模拟时间的
+    90 天线，旧事件删不掉，test_cleanup_runs_only_after_time 就会失败。
+    """
+    anchor = int(_at(23, 3, 0).timestamp())
     conn = dbmod.connect()
     conn.execute(
         "INSERT INTO events(kind, title, detail, created_at) VALUES(?,?,?,?)",
-        (kind, "old", detail, int(time.time()) - days_old * 86400))
+        (kind, "old", detail, anchor - days_old * 86400))
     conn.commit()
 
 
