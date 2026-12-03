@@ -1,13 +1,17 @@
 package bot
 
 import (
+	"bytes"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/config"
 	"github.com/gugetang/Alicloud_ECS_CDTPanel/internal/db"
@@ -264,5 +268,85 @@ func TestUnauthorizedCallbackIgnored(t *testing.T) {
 	})
 	if len(ops.starts) != 0 || len(ops.stops) != 0 {
 		t.Errorf("unauthorized callback executed ops: %+v %+v", ops.starts, ops.stops)
+	}
+}
+
+// TestHTTPClientTimeoutFollowsCallTimeout: 客户端超时必须跟随调用方
+// 的超时。getUpdates 长轮询 30s，以前客户端固定 15s，每次空闲轮询
+// 都在 15s 被掐断、刷一条超时日志，30s 长轮询永远等不到返回。
+func TestHTTPClientTimeoutFollowsCallTimeout(t *testing.T) {
+	b := &Bot{}
+	longPoll := (PollTimeout + 10) * time.Second
+	if got := b.httpClient(testSettings(), longPoll).Timeout; got != longPoll {
+		t.Fatalf("长轮询客户端超时 = %v，应为 %v", got, longPoll)
+	}
+	if got := b.httpClient(testSettings(), 15*time.Second).Timeout; got != 15*time.Second {
+		t.Fatalf("普通调用客户端超时 = %v，应为 15s", got)
+	}
+}
+
+// TestPollOnceFailureLogThrottled: getUpdates 连续失败时只记一次
+// 日志，恢复时记一次，恢复后再次失败重新记。
+func TestPollOnceFailureLogThrottled(t *testing.T) {
+	setupTestDB(t)
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(oldOut)
+	failDo := func(req *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("dial timeout")
+	}
+	b := &Bot{HTTPDo: failDo}
+	settings := testSettings()
+	for i := 0; i < 3; i++ {
+		if b.PollOnce(settings) {
+			t.Fatal("HTTPDo 失败时 PollOnce 应返回 false")
+		}
+	}
+	if n := strings.Count(buf.String(), "API getUpdates 请求失败"); n != 1 {
+		t.Fatalf("连续 3 次失败应只记 1 次日志，got %d：%s", n, buf.String())
+	}
+	b.HTTPDo = func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":[]}`)),
+		}, nil
+	}
+	if !b.PollOnce(settings) {
+		t.Fatal("HTTPDo 成功时 PollOnce 应返回 true")
+	}
+	if n := strings.Count(buf.String(), "轮询恢复"); n != 1 {
+		t.Fatalf("恢复应记 1 次日志，got %d：%s", n, buf.String())
+	}
+	b.HTTPDo = failDo
+	if b.PollOnce(settings) {
+		t.Fatal("HTTPDo 失败时 PollOnce 应返回 false")
+	}
+	if n := strings.Count(buf.String(), "API getUpdates 请求失败"); n != 2 {
+		t.Fatalf("恢复后再次失败应重新记日志，got %d", n)
+	}
+}
+
+// TestHTTPClientSurvivesLongPoll: 模拟 Telegram 长轮询（服务端 20s
+// 后返回）：新客户端（超时 40s）必须等到返回；旧的固定 15s 客户端
+// 会在 15s 被掐断，这正是线上 getUpdates 每轮超时的原因。
+func TestHTTPClientSurvivesLongPoll(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Second)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+	}))
+	defer srv.Close()
+	b := &Bot{}
+	client := b.httpClient(testSettings(), (PollTimeout+10)*time.Second)
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("40s 超时客户端应等完 20s 长轮询，got: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"ok":true`) {
+		t.Fatalf("长轮询返回不对：%s", body)
 	}
 }
