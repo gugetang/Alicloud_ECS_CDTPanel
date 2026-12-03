@@ -118,6 +118,11 @@ type Bot struct {
 	doneCh             chan struct{}
 	commandsRegistered bool
 	running            bool
+	// pollFailStreak counts consecutive getUpdates failures (transport
+	// or API); guarded by mu. The failure is logged only on the first
+	// one and every 30th, plus once on recovery, so a Telegram outage
+	// does not log one line per poll round.
+	pollFailStreak int
 }
 
 // InlineKeyboardMarkup is Telegram's inline keyboard payload.
@@ -239,7 +244,14 @@ func Authorized(settings map[string]string, chatID int64) bool {
 
 // ---- Bot API ----
 
-func (b *Bot) httpClient(settings map[string]string) *http.Client {
+// httpClient builds a Bot API client whose total timeout is the
+// caller's timeout. getUpdates long-polls for PollTimeout seconds, so
+// the timeout must be longer than that: a fixed 15s client timeout
+// used to abort every idle long poll at 15s ("Client.Timeout exceeded
+// while awaiting headers"), so polling never completed a 30s wait and
+// logged a timeout every round. sendMessage/editMessageText still pass
+// 15s, unchanged.
+func (b *Bot) httpClient(settings map[string]string, timeout time.Duration) *http.Client {
 	proxy := strings.TrimSpace(settings["notify_proxy"])
 	tr := &http.Transport{}
 	if proxy != "" {
@@ -247,7 +259,7 @@ func (b *Bot) httpClient(settings map[string]string) *http.Client {
 			tr.Proxy = http.ProxyURL(u)
 		}
 	}
-	return &http.Client{Transport: tr, Timeout: 15 * time.Second}
+	return &http.Client{Transport: tr, Timeout: timeout}
 }
 
 func (b *Bot) doHTTP(req *http.Request) (*http.Response, error) {
@@ -276,7 +288,7 @@ func (b *Bot) api(method string, payload map[string]interface{}, settings map[st
 		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := b.httpClient(settings)
+	client := b.httpClient(settings, timeout)
 	var resp *http.Response
 	if b.HTTPDo != nil {
 		resp, err = b.doHTTP(req)
@@ -284,7 +296,7 @@ func (b *Bot) api(method string, payload map[string]interface{}, settings map[st
 		resp, err = client.Do(req)
 	}
 	if err != nil {
-		log.Printf("bot: API %s 请求失败: %v", method, err)
+		b.notePollFailure(method, fmt.Sprintf("bot: API %s 请求失败: %v", method, err))
 		return nil
 	}
 	defer resp.Body.Close()
@@ -296,14 +308,47 @@ func (b *Bot) api(method string, payload map[string]interface{}, settings map[st
 		return nil
 	}
 	if !data.OK {
-		log.Printf("bot: API %s 返回失败: %s", method, string(data.Result))
+		b.notePollFailure(method, fmt.Sprintf("bot: API %s 返回失败: %s", method, string(data.Result)))
 		return nil
+	}
+	if method == "getUpdates" {
+		b.notePollSuccess()
 	}
 	var result interface{}
 	if len(data.Result) > 0 {
 		_ = json.Unmarshal(data.Result, &result)
 	}
 	return result
+}
+
+// notePollFailure records one failed getUpdates round. It logs only the
+// first consecutive failure and every 30th, so a Telegram outage logs a
+// couple of lines instead of one per poll round; failures of other
+// methods are logged every time, as before.
+func (b *Bot) notePollFailure(method, msg string) {
+	if method != "getUpdates" {
+		log.Print(msg)
+		return
+	}
+	b.mu.Lock()
+	b.pollFailStreak++
+	streak := b.pollFailStreak
+	b.mu.Unlock()
+	if streak == 1 || streak%30 == 0 {
+		log.Printf("%s（连续失败 %d 次）", msg, streak)
+	}
+}
+
+// notePollSuccess resets the getUpdates failure streak, logging once if
+// the poller is recovering from an outage.
+func (b *Bot) notePollSuccess() {
+	b.mu.Lock()
+	streak := b.pollFailStreak
+	b.pollFailStreak = 0
+	b.mu.Unlock()
+	if streak > 0 {
+		log.Printf("bot: Telegram 轮询恢复（之前连续失败 %d 次）", streak)
+	}
 }
 
 func (b *Bot) send(settings map[string]string, text string, markup *InlineKeyboardMarkup) {
