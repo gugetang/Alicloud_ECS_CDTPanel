@@ -537,10 +537,19 @@ class _DnsOps(engine.DnsOps):
         self.cf = CloudflareClient(settings.get("cloudflare_token") or "")
 
     def set_record(self, domain: engine.DomainView, ip: str) -> bool:
+        """同步一条 DNS 记录。返回 True=实际改了记录，False=记录本来就是该 IP。
+
+        H2：同步失败时抛错而不是返回 False。旧写法把“失败”和“本来就对”
+        都返回 False，engine.execute_plan 无法区分：失败也被记成
+        “unchanged”执行成功，run_once 落库时又把域名写成“已切换”，
+        下轮不再重试。抛错后 execute_plan 会把该动作记进 failed，
+        run_once 据此跳过该域名的落库。调用方 _refresh_dns_for_account
+        （换 EIP）本来就会在记录未指向新 IP 时抛错，行为不变。
+        """
         if not self.settings.get("cloudflare_token"):
             db.add_event("error", "DDNS 未配置", "Cloudflare Token 未配置，无法同步 DNS",
                          domain_id=domain.id)
-            return False
+            raise RuntimeError("Cloudflare Token 未配置，无法同步 DNS")
         # 备用地址可能是域名：Cloudflare A 记录只能写 IP，备用域名需由用户在 CF
         # 上另建 CNAME；这里若备用值不是 IP，仍尝试按 A 记录写会失败并记事件。
         from .ddns import is_valid_ip
@@ -548,7 +557,7 @@ class _DnsOps(engine.DnsOps):
             db.add_event("error", "备用地址不是 IP",
                          f"{domain.name} 备用地址 {ip} 不是 IPv4/IPv6，"
                          "请在 Cloudflare 上为其建 CNAME 或改填 IP", domain_id=domain.id)
-            return False
+            raise RuntimeError(f"备用地址 {ip} 不是 IP，无法同步 DNS")
         # Zone 取值优先级：DDNS 设置里填的域名（Zone 名）> 域名自带的 zone
         # 字段（添加域名时按后两段算）> 域名去掉第一段。配了域名就不用再靠
         # 后两段推算，二级/三级域名也能识别。
@@ -571,11 +580,14 @@ class _DnsOps(engine.DnsOps):
             db.add_event("dns_change", "DNS 已同步",
                          f"{domain.name} → {ip}（{res.previous} → {ip}）",
                          domain_id=domain.id)
-        elif res.status in ("failed", "no_record", "invalid_ip"):
+            return True
+        if res.status in ("failed", "no_record", "invalid_ip", "conflict"):
             db.add_event("error", "DDNS 同步失败",
                          f"{domain.name} → {ip}：{res.detail or res.status}",
                          domain_id=domain.id)
-        return res.changed
+            raise RuntimeError(
+                f"DDNS 同步失败：{domain.name} → {ip}：{res.detail or res.status}")
+        return False
 
 
 def run_once(dry_run: bool = False, refresh: bool = True,
@@ -725,7 +737,16 @@ def run_once(dry_run: bool = False, refresh: bool = True,
     # 阈值报警：刷新后的用量首次跨 80% 时推一次（见 _check_threshold_alarms）
     _check_threshold_alarms(settings, accounts, notifier)
     # 落库：域名当前指向 / 备用标记 / 已停止分组的域名（指向 0.0.0.0）
+    # H2：本轮 DNS 失败的域名不落库。execute_plan 的 failed 里 kind 为
+    # dns/dns_fallback 的就是同步失败的域名：Cloudflare 没改、DB 若写成
+    # “已指向目标 IP”，下轮会走“已是目标”分支不再同步。跳过这些域名，
+    # 保留旧的 current_account_id/current_ip，下轮继续重试。
+    dns_failed_ids = {f["domain_id"] for f in executed.get("failed") or []
+                      if f.get("kind") in ("dns", "dns_fallback")
+                      and f.get("domain_id") is not None}
     for d in domains:
+        if d["id"] in dns_failed_ids:
+            continue
         target = plan.assignments.get(d["id"])
         if d["id"] in plan.paused_domain_ids:
             db.update_domain(d["id"], {"fallback_active": 0, "current_account_id": None,
