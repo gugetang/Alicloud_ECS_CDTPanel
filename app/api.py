@@ -23,7 +23,8 @@ from .notify import Notifier
 from .security import (check_session, clear_login_fails, hash_password,
                        login_locked, new_session, record_login_fail,
                        revoke_session, verify_password, encrypt_secret,
-                       decrypt_secret)
+                       decrypt_secret, get_master_key_status,
+                       secret_needs_reentry)
 
 router = APIRouter(prefix="/api")
 
@@ -152,6 +153,10 @@ def _public_account(a: dict, serving_map: dict[int, str] | None = None,
     out = dict(a)
     out.pop("access_key_secret_enc", None)
     out["has_secret"] = bool(a.get("access_key_secret_enc"))
+    # H3：主密钥更换后，旧的加密 AK 解不开——不要只显示“有 Secret”，
+    # 要明确标成失效，提示重新录入；否则调度器会静默跳过该账户。
+    out["secret_invalid"] = secret_needs_reentry(
+        a.get("access_key_secret_enc") or "")
     # 多对多成员关系：一个实例可同时属于多个分组；未填时回退主分组
     if membership is not None:
         _gids = membership.get(int(a["id"]), [])
@@ -853,6 +858,9 @@ def _build_status_payload() -> dict:
         "dns_total": len(domains),
         # 上次数据清理（定时/手动）：flags.cleanup_last 存 JSON，无记录为 None
         "cleanup": _last_cleanup(),
+        # H3：主密钥状态（ok / restored_from_backup / regenerated），
+        # 不含任何密钥材料；regenerated 时各账户的 secret_invalid 会同时置真。
+        "master_key": get_master_key_status(),
     }
 
 
@@ -1039,7 +1047,16 @@ def _account_client(aid: int):
     if not a:
         raise HTTPException(404, "账户不存在")
     secret = decrypt_secret(a.get("access_key_secret_enc") or "")
-    if not a.get("access_key_id") or not secret or not a.get("instance_id"):
+    if not a.get("access_key_id") or not a.get("instance_id"):
+        raise HTTPException(400, "该账户未配齐 AccessKey / 实例 ID")
+    if a.get("access_key_secret_enc") and not secret:
+        # H3：主密钥更换后旧 AK 解不开——明确提示重新录入，而不是
+        # 含糊地说“未配齐”，否则用户不知道要补什么。
+        raise HTTPException(
+            400,
+            "该账户的 AccessKey Secret 无法解密（主密钥已更换），"
+            "请重新录入 AccessKey Secret")
+    if not secret:
         raise HTTPException(400, "该账户未配齐 AccessKey / 实例 ID")
     return a, AliyunClient(a, secret), AliyunError
 
@@ -1428,6 +1445,7 @@ def get_settings(_: bool = Depends(_admin_required)):
     s["github_oauth_configured"] = _oauth_configured(s, "github")
     s["google_oauth_bound"] = bool(_oauth_bound("google"))
     s["github_oauth_bound"] = bool(_oauth_bound("github"))
+    s["master_key"] = get_master_key_status()
     s.pop("cloudflare_token", None)
     s.pop("telegram_token", None)
     s.pop("google_oauth_client_secret", None)
@@ -1439,9 +1457,7 @@ def get_settings(_: bool = Depends(_admin_required)):
 def put_settings(body: dict, _: bool = Depends(_admin_required)):
     allowed = set(db.get_settings().keys()) | {
         "cloudflare_token", "telegram_token", "email_password"}
-    # null 按空串处理：旧写法 str(None) == "None" 会入库，既非空串又非法，
-    # fixed_switch_time=null 因此变成 "None"，进而触发 H1 的调度崩溃。
-    data = {k: ("" if v is None else str(v)) for k, v in body.items() if k in allowed}
+    data = {k: str(v) for k, v in body.items() if k in allowed}
     _validate_settings(data)
     old = db.get_settings()
     new = db.set_settings(data)
@@ -1556,15 +1572,6 @@ def _validate_settings(data: dict) -> None:
     if "daily_report_time" in data and not re.fullmatch(
             r"([01]\d|2[0-3]):[0-5]\d", str(data["daily_report_time"])):
         raise HTTPException(400, "daily_report_time 必须是 HH:MM 格式")
-    if "fixed_switch_time" in data:
-        # H1：全局固定切换时刻不校验时，"25:99" / "garbage" 可直接入库，
-        # 之后每轮调度都在 engine._parse_hhmm 抛错、调度/DNS/阈值全部停摆。
-        # 空串合法（不启用固定时刻切换）。
-        try:
-            data["fixed_switch_time"] = db.norm_fixed_switch_time(
-                data["fixed_switch_time"])
-        except ValueError as e:
-            raise HTTPException(400, str(e))
     if "cleanup_time" in data:
         # 非法值不报 400，直接归一化回 03:00（见 db.norm_cleanup_time）
         data["cleanup_time"] = db.norm_cleanup_time(data["cleanup_time"])
@@ -1899,7 +1906,14 @@ def _aliyun_client_for_regions(site: str | None = None,
         if not row:
             raise HTTPException(404, "账户不存在")
         secret = decrypt_secret(row.get("access_key_secret_enc") or "")
-        if not row.get("access_key_id") or not secret:
+        if not row.get("access_key_id"):
+            raise HTTPException(400, "该账户未配置 AccessKey，无法查询区域")
+        if row.get("access_key_secret_enc") and not secret:
+            raise HTTPException(
+                400,
+                "该账户的 AccessKey Secret 无法解密（主密钥已更换），"
+                "请重新录入 AccessKey Secret")
+        if not secret:
             raise HTTPException(400, "该账户未配置 AccessKey，无法查询区域")
         account = dict(row)
         account["site"] = site or row.get("site") or "global"
