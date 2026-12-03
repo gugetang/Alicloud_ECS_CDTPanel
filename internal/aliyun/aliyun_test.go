@@ -1,8 +1,10 @@
 package aliyun
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"testing"
@@ -292,5 +294,122 @@ func TestParseRegions(t *testing.T) {
 	}
 	if regions[1].RegionID != "cn-hongkong" {
 		t.Fatalf("region_id 不对：%v", regions[1])
+	}
+}
+
+// TestDescribeInstanceSkipsSWASForECSIDs: ECS 查不到、实例 id 是 i-…
+// 格式时，不应再去问 SWAS——轻量服务器的 id 永远是 UUID，问了也只会
+// 拿到 403（AK 没有 SWAS 权限也不需要），还每轮刷一条警告。
+func TestDescribeInstanceSkipsSWASForECSIDs(t *testing.T) {
+	var sawSWAS bool
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "swas.") {
+			sawSWAS = true
+		}
+		return jsonResp(200, `{"Instances":{"Instance":[]}}`), nil
+	}))
+	// newTestClient 的实例 id 是 i-test123（ECS 格式）。
+	if _, err := c.DescribeInstance(); err == nil || !strings.Contains(err.Error(), "查不到") {
+		t.Fatalf("期望“查不到”错误，got: %v", err)
+	}
+	if sawSWAS {
+		t.Fatal("ECS 格式实例 id 不应再查 SWAS")
+	}
+	if c.swasDenied {
+		t.Fatal("没查 SWAS 就不应记 swasDenied")
+	}
+}
+
+// TestDescribeInstanceStillFallsBackToSWASForUUID: 实例 id 是 UUID 时
+// 仍走 SWAS 兜底，轻量服务器照常读到。
+func TestDescribeInstanceStillFallsBackToSWASForUUID(t *testing.T) {
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "swas.") {
+			return jsonResp(200, `{"Instances":[{"Status":"Running","PublicIpAddress":"1.2.3.4","PlanName":"swas.s.c2m1s30b1.linux","ZoneId":"ap-northeast-2a"}]}`), nil
+		}
+		return jsonResp(200, `{"Instances":{"Instance":[]}}`), nil
+	}))
+	c.InstanceID = "3eeeb2ab-1111-4222-8333-444455556666"
+	info, err := c.DescribeInstance()
+	if err != nil {
+		t.Fatalf("UUID 实例应走 SWAS 兜底读到，got: %v", err)
+	}
+	if info.Status != "Running" || info.PublicIP != "1.2.3.4" || info.InstanceType != "swas.s.c2m1s30b1.linux" {
+		t.Fatalf("SWAS 返回解析不对：%+v", info)
+	}
+}
+
+// TestDescribeInstanceSWASDeniedForUUID: UUID 实例、SWAS 报 403 时仍
+// 提示加 SWAS 权限（与之前一致，只是 ECS 格式 id 不再走这条路）。
+func TestDescribeInstanceSWASDeniedForUUID(t *testing.T) {
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "swas.") {
+			return jsonResp(403, `{"Code":"NoPermission","Message":"no SWAS permission"}`), nil
+		}
+		return jsonResp(200, `{"Instances":{"Instance":[]}}`), nil
+	}))
+	c.InstanceID = "3eeeb2ab-1111-4222-8333-444455556666"
+	_, err := c.DescribeInstance()
+	if err == nil || !strings.Contains(err.Error(), "SWAS 权限") {
+		t.Fatalf("UUID 实例 SWAS 403 应提示加权限，got: %v", err)
+	}
+}
+
+// TestFindInstanceRegionSkipsSWASForECSIDs: 找区域时，ECS 格式 id 不
+// 应逐区域问 SWAS（之前每个区域一次 403 警告）。
+func TestFindInstanceRegionSkipsSWASForECSIDs(t *testing.T) {
+	var sawSWAS bool
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "swas.") {
+			sawSWAS = true
+		}
+		if r.URL.Query().Get("Action") == "DescribeRegions" {
+			return jsonResp(200, `{"Regions":{"Region":[{"RegionId":"cn-hongkong","LocalName":"中国香港"}]}}`), nil
+		}
+		return jsonResp(200, `{"Instances":{"Instance":[]}}`), nil
+	}))
+	if _, err := c.FindInstanceRegion("i-test123"); err == nil || !strings.Contains(err.Error(), "查不到") {
+		t.Fatalf("期望“查不到”错误，got: %v", err)
+	}
+	if sawSWAS {
+		t.Fatal("ECS 格式实例 id 找区域时不应问 SWAS")
+	}
+}
+
+// TestCMSFailureLogThrottled: 云监控持续失败时只记一次日志，成功后
+// 再次失败重新记；查询本身每轮照常进行。
+func TestCMSFailureLogThrottled(t *testing.T) {
+	fail := true
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if fail {
+			return jsonResp(403, `{"Code":"NoPermission","Message":"not allowed"}`), nil
+		}
+		return jsonResp(200, `{"Datapoints":"[{\"timestamp\":1796000000,\"InternetOutRate\":123.0}]"}`), nil
+	}))
+	c.InstanceID = "i-cms-throttle-1"
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(oldOut)
+
+	if got := c.cmsLatestRate("InternetOutRate"); got != nil {
+		t.Fatalf("403 时应返回 nil，got: %v", *got)
+	}
+	if got := c.cmsLatestRate("InternetOutRate"); got != nil {
+		t.Fatalf("403 时应返回 nil，got: %v", *got)
+	}
+	if n := strings.Count(buf.String(), "查询失败"); n != 1 {
+		t.Fatalf("持续失败应只记 1 次日志，got %d：%s", n, buf.String())
+	}
+	fail = false
+	if got := c.cmsLatestRate("InternetOutRate"); got == nil || *got != 123 {
+		t.Fatalf("成功时应返回 123，got: %v", got)
+	}
+	fail = true
+	if got := c.cmsLatestRate("InternetOutRate"); got != nil {
+		t.Fatalf("再次 403 时应返回 nil，got: %v", *got)
+	}
+	if n := strings.Count(buf.String(), "查询失败"); n != 2 {
+		t.Fatalf("成功后再次失败应重新记日志，got %d", n)
 	}
 }
