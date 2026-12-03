@@ -5,7 +5,10 @@
 # 项目本身不申请、不续期、不管理证书，见 README“部署安全”。
 services:
   Alicloud_ECS_CDTPanel:
-    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:latest
+    # 镜像固定到已发布的版本 v2.9.2（2026-12-02 发布，含 PR #82，即当前
+    # main 的最新提交），不用 latest：latest 会悄悄变，不可复现、不可审计。
+    # 升级时把 tag 改成新发布的版本号，再 docker compose pull && up -d。
+    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:v2.9.2
     container_name: Alicloud_ECS_CDTPanel
     restart: unless-stopped
     init: true
@@ -20,4 +23,6 @@ services:
       - /opt/docker/cdt-alicloud_ecs_cdtpanel:/data
       # 在线更新用：面板通过 Docker socket 拉镜像并重建自身容器。
       # 首次启用须手动 docker compose pull && docker compose up -d 一次。
+      # 安全提示：挂载宿主机 Docker socket 意味着容器一旦被攻破就能控制
+      # 宿主机 Docker；这是为保留在线更新而主动保留的，仅限受信环境使用。
       - /var/run/docker.sock:/var/run/docker.sock

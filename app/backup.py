@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
-import os
 
 from . import db, settings as cfg
+from .security import write_master_key_atomic
 
 VERSION = 1
 MAX_ROWS = {"events": 500, "traffic_samples": 5000}
@@ -117,6 +117,11 @@ def restore_backup(data: dict) -> dict:
             raise ValueError("备份里有账户缺少名称")
     settings = {str(k): str(v) for k, v in data["settings"].items()}
     flags = {str(k): str(v) for k, v in data["flags"].items()}
+    # H1：备份里的非法 fixed_switch_time 也要拦在写库之前，否则恢复后
+    # 每轮调度都会在 _parse_hhmm 抛错。settings 与 groups 两处都要校验。
+    db.norm_fixed_switch_time(settings.get("fixed_switch_time"))
+    for _g in tables["groups"]:
+        db.norm_fixed_switch_time(_g.get("fixed_switch_time"))
 
     key_b64 = data.get("master_key_b64") or ""
     key_bytes = None
@@ -129,6 +134,15 @@ def restore_backup(data: dict) -> dict:
             raise ValueError("备份里的主密钥长度不对")
 
     conn = db.connect()
+    # H3：先写主密钥、成功后再提交 DB。旧顺序是 DB 先 commit、后写密钥，
+    # 写密钥一旦失败，库里已是新备份的加密数据、密钥仍是旧的，AK 全部
+    # 解不开且无回滚。先把新密钥原子写入，同时记下旧密钥；之后 DB 事务
+    # 若失败，把旧密钥写回去再抛错，恢复到恢复前的状态。
+    old_key_raw: bytes | None = None
+    if key_bytes:
+        if cfg.MASTER_KEY_PATH.exists():
+            old_key_raw = cfg.MASTER_KEY_PATH.read_bytes()
+        write_master_key_atomic(key_bytes[:32])
     try:
         conn.execute("BEGIN IMMEDIATE")
         for table in TABLE_ORDER:
@@ -164,15 +178,26 @@ def restore_backup(data: dict) -> dict:
         conn.commit()
     except Exception:
         conn.rollback()
+        if key_bytes:
+            _restore_master_key(old_key_raw)
         raise
-    if key_bytes:
-        cfg.MASTER_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        cfg.MASTER_KEY_PATH.write_bytes(key_bytes[:32])
-        try:
-            os.chmod(cfg.MASTER_KEY_PATH, 0o600)
-        except OSError:
-            pass
     counts = {t: len(tables[t]) for t in TABLE_ORDER}
     counts["settings"] = len(settings)
     counts["flags"] = len(flags)
     return counts
+
+
+def _restore_master_key(old_key_raw: bytes | None) -> None:
+    """恢复备份失败时，把主密钥还原到写新密钥之前的状态。
+
+    old_key_raw 为 None 表示恢复前没有密钥文件：删掉刚写入的新密钥，
+    回到“没有密钥”的状态；否则把旧密钥原样写回去。还原本身失败时
+    不掩盖原来的恢复异常，只静默跳过。
+    """
+    try:
+        if old_key_raw is None:
+            cfg.MASTER_KEY_PATH.unlink(missing_ok=True)
+        else:
+            write_master_key_atomic(old_key_raw)
+    except OSError:
+        pass

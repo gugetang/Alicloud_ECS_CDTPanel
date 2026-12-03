@@ -48,7 +48,7 @@ docker compose down
 ```yaml
 services:
   Alicloud_ECS_CDTPanel:
-    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:latest
+    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:v2.9.2
     container_name: Alicloud_ECS_CDTPanel
     restart: unless-stopped
     init: true
@@ -62,10 +62,12 @@ services:
       - /opt/docker/cdt-alicloud_ecs_cdtpanel:/data
       # 在线更新用：面板通过 Docker socket 拉镜像并重建自身容器；没有这行，
       # 面板会报“未检测到 Docker socket，无法在线更新”。
+      # 安全提示：挂载宿主机 Docker socket 意味着容器一旦被攻破就能控制
+      # 宿主机 Docker；这是为保留在线更新而主动保留的，仅限受信环境使用。
       - /var/run/docker.sock:/var/run/docker.sock
 ```
 
-镜像由 GitHub Actions 自动构建并推送到 GHCR：`latest` 永远等于已发布版本（只在发版时更新）。新部署和更新都只拉 `latest`，拉到的就是已发布版本。升级：发版后直接 `docker compose pull && docker compose up -d`（一键部署重跑安装命令即可，脚本会 git pull 更新 compose）；面板里的“立即更新”拉的也是 latest。想试未发布代码，按提交 SHA 标签拉。
+镜像由 GitHub Actions 自动构建并推送到 GHCR：打 `v*` 发布标签时推版本标签（如 `v2.9.2`）+ `latest` + 提交 SHA 标签；只推到 main 时只推提交 SHA 标签。部署请固定到已发布的版本标签（如上例的 `v2.9.2`），不要用 `latest`：`latest` 会悄悄变，不可复现、不可审计。升级：发版后把 `docker-compose.yml` 里 `image` 的 tag 改成新版本号，再 `docker compose pull && docker compose up -d`（一键部署重跑安装命令即可，脚本会 git pull 更新 compose）；面板里的“立即更新”拉的也是 latest。想试未发布代码，按提交 SHA 标签拉。
 
 已按旧版部署（compose 里没有上面 socket 那行）的：先把这行加进 `docker-compose.yml`，再跑一次 `docker compose pull && docker compose up -d` 重建容器，之后面板里的“立即更新”才能用。
 
@@ -124,7 +126,7 @@ python -m app.main            # 监听 0.0.0.0:1999，数据在 ./data
 - **账号与域名管理**：多阿里云账号（AccessKey 加密存储）、多域名；实例支持拖拽排序、改名（1–64 字符，同分组内不重名）、单台刷新 / 启动 / 重启 / 停机；状态点全站统一（绿在线、黄排队、灰跳出/未参与、红停机/离线，闪烁绿启动中、闪烁红停止中）。
 - **界面**：父项字体统一 16px、子项字体统一 14px（父项比子项大一号），子项相对父项缩进 2 字符；父项只留卡片标题与全局设置的运行模式、API 刷新时间（分组卡片里组名称是唯一的父项，全部标签与小标题都是子项）；全部按钮（含顶部导航、设置子标签、设置 ⚙ 与删除图标）悬停时放大 1.08 倍；页眉增高（logo 48px、标题 32px）；页脚固定在视口底部，不跟随页面滚动，内容为“AlicloudECS_CDT © 2026 | v1.0.0”+ 项目地址 + TG（@AliLang_AgentBot）；两张列表的流量值不换行，“/”前已用量加粗；域名管理页“+ 添加域名”按钮在域名卡片右下角；登录窗口：用户名/密码框内带左侧图标（人像/锁），登录按钮与第三方登录之间有“或使用以下方式登录”分隔线，标题只留站点名（26px）。
 - **登录与安全**：管理员密码登录（失败 5 次锁定 15 分钟）、WebAuthn 指纹登录、Google / GitHub OAuth 登录，会话有效期 14 天；备份与恢复（本地 JSON 导出、WebDAV 云端备份，含加密主密钥）；每天 03:00 自动清理 90 天前的日志与流量采样并做 VACUUM。
-- **在线更新**：面板每小时查一次 GitHub 最新提交，有新版本时页眉出现铃铛（在语言切换前面，无消息不显示），点开看当前/最新版本与最新提交信息，点“立即更新”即拉取最新镜像并按当前容器配置原样重建、重启。更新走 Docker socket（compose 里已挂 `/var/run/docker.sock`）；首次启用须手动 `docker compose pull && docker compose up -d` 一次，之后才能在线更新。没有 socket 时面板会提示手动命令，不假装更新成功。主题风格改到页眉调色板图标下拉（退出按钮前面），主题设置卡片已删除。
+- **在线更新**：面板每小时查一次 GitHub 最新发布版本，有新版本时页眉出现铃铛（在语言切换前面，无消息不显示），点开看当前/最新版本与最新提交信息，点“立即更新”即拉取最新镜像并按当前容器配置原样重建、重启。更新走 Docker socket（compose 里已挂 `/var/run/docker.sock`）；首次启用须手动 `docker compose pull && docker compose up -d` 一次，之后才能在线更新。没有 socket 时面板会提示手动命令，不假装更新成功。安全提示：socket 挂载意味着容器一旦被攻破就能控制宿主机 Docker，这是为保留在线更新而主动保留的，仅限受信环境使用。主题风格改到页眉调色板图标下拉（退出按钮前面），主题设置卡片已删除。
 
 ### 所需权限
 
