@@ -26,6 +26,9 @@ services:
     volumes:
       - /opt/docker/cdt-alicloud_ecs_cdtpanel:/data
       # 在线更新用：面板通过 Docker socket 拉镜像并重建自身容器。
+      # v3.1.4 起入口脚本启动时自动读取 socket 属组并加给 cdt 用户，
+      # 新部署不用手动改 socket 权限；不要只在编排里加 group_add，
+      # 入口脚本降权时会清掉附加组。
       # 首次启用须手动 docker compose pull && docker compose up -d 一次。
       # 安全提示：挂载宿主机 Docker socket 意味着容器一旦被攻破就能控制
       # 宿主机 Docker；这是为保留在线更新而主动保留的，仅限受信环境使用。
