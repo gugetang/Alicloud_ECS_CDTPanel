@@ -35,6 +35,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -406,6 +407,17 @@ func (c *AliyunClient) doRPC(domain, version, action, region string, params map[
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
+		// A *url.Error embeds the full signed request URL (~300 chars
+		// of masked keys), which eats BriefError's whole budget, so
+		// the real cause never reached the log — live failures showed
+		// up as `Get "https://cdt.aliyuncs.com?...": r`. Keep only
+		// the innermost error; the endpoint is known from the call
+		// site. (http.Client wraps once more around the transport's
+		// own *url.Error, so strip repeatedly, not just one layer.)
+		var ue *url.Error
+		for errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, NewAliyunError(err.Error())
 	}
 	defer resp.Body.Close()
@@ -988,8 +1000,17 @@ func (c *AliyunClient) FindInstanceRegion(instanceID string) (string, error) {
 
 // GetTrafficGB mirrors get_traffic_gb: this month's CDT outbound traffic
 // in GiB. ListCdtInternetTraffic takes no parameters.
+//
+// The CDT endpoint drops requests intermittently (connection resets seen
+// across accounts, ~10 failures in ~4h on 2026-12-04/05); a failed call
+// is retried once after 2s so one blip doesn't leave the whole round
+// reporting traffic unknown. Read-only call, safe to repeat.
 func (c *AliyunClient) GetTrafficGB() (float64, error) {
 	data, err := c.callJSON(CDTDomain, CDTVersion, "ListCdtInternetTraffic", CDTRegion, nil)
+	if err != nil {
+		time.Sleep(2 * time.Second)
+		data, err = c.callJSON(CDTDomain, CDTVersion, "ListCdtInternetTraffic", CDTRegion, nil)
+	}
 	if err != nil {
 		return 0, NewAliyunError("CDT 流量查询失败：" + BriefError(err))
 	}

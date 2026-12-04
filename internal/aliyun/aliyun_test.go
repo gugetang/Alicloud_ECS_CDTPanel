@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -173,6 +174,57 @@ func TestGetTrafficGBEmpty(t *testing.T) {
 	gb, err := c.GetTrafficGB()
 	if err != nil || gb != 0 {
 		t.Fatalf("got %v, %v; want 0, nil", gb, err)
+	}
+}
+
+// TestDoRPCStripsRequestURL: 传输层失败时错误里不再带完整签名 URL，
+// 否则 BriefError 的 300 字上限全被 URL 占掉，日志里只剩一个字母
+// （2026-12-04/05 线上故障：`...": r`）。重试后仍失败时调 2 次。
+func TestDoRPCStripsRequestURL(t *testing.T) {
+	calls := 0
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return nil, &url.Error{
+			Op:  "Get",
+			URL: "https://cdt.aliyuncs.com?AccessKeyId=testid&Action=ListCdtInternetTraffic&Signature=xxxx",
+			Err: errors.New("read: connection reset by peer"),
+		}
+	}))
+	_, err := c.GetTrafficGB()
+	if err == nil {
+		t.Fatal("期望失败，却成功了")
+	}
+	if strings.Contains(err.Error(), "cdt.aliyuncs.com") || strings.Contains(err.Error(), "AccessKeyId") {
+		t.Fatalf("错误里仍带请求 URL：%v", err)
+	}
+	if !strings.Contains(err.Error(), "read: connection reset by peer") {
+		t.Fatalf("真实原因丢了：%v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("期望重试后共调 2 次，实际 %d 次", calls)
+	}
+}
+
+// TestGetTrafficGBRetriesOnce: 第一次传输失败、第二次成功时返回流量，
+// 只调 2 次。
+func TestGetTrafficGBRetriesOnce(t *testing.T) {
+	calls := 0
+	c := newTestClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return nil, &url.Error{Op: "Get", URL: "https://cdt.aliyuncs.com", Err: errors.New("read: connection reset by peer")}
+		}
+		return jsonResp(200, `{"TrafficDetails":[{"Traffic":1073741824}],"RequestId":"r1"}`), nil
+	}))
+	gb, err := c.GetTrafficGB()
+	if err != nil {
+		t.Fatalf("重试后仍失败：%v", err)
+	}
+	if gb != 1 {
+		t.Fatalf("流量不对：got %v, want 1", gb)
+	}
+	if calls != 2 {
+		t.Fatalf("期望调 2 次，实际 %d 次", calls)
 	}
 }
 
