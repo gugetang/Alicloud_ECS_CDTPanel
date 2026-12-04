@@ -2625,6 +2625,9 @@ export default function App() {
                   const r = e.currentTarget.getBoundingClientRect();
                   const w = Math.min(320, window.innerWidth - 16);
                   setUpdPos({ left: Math.min(Math.max(r.right - w, 8), window.innerWidth - w - 8), top: Math.min(Math.max(r.bottom + 6, 8), window.innerHeight - 160) });
+                  // 打开时重查一次更新状态：后端 status 里的 last_run 是实时的，
+                  // 只靠登录后那一次查询，失败的更新要等下次登录才看得到。
+                  get("/api/update/status").then((r: any) => setUpd(r)).catch(() => {});
                 }
                 setUpdMenuOpen(!updMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); setAccentMenuOpen(false);
               }}>
@@ -2644,6 +2647,13 @@ export default function App() {
                       <div className="muted">{t("最新版本")}：{shortVersion(upd?.latest_version) || "—"}</div>
                       {upd?.latest_message && <div className="muted" style={{ marginTop: 4, whiteSpace: "normal" }}>{String(upd.latest_message).split("\n")[0]}</div>}
                       {upd?.latest_date && <div className="muted">{new Date(upd.latest_date).toLocaleString(lang === "zh" ? "zh-CN" : "en-US")}</div>}
+                      {/* 上次更新结果：后端 status 已带 last_run，之前弹窗不显示，失败的更新就悄悄没了下文。现在失败/成功/进行中都显示出来，失败时带原因和时间。 */}
+                      {upd?.last_run && (
+                        <div className="muted" style={{ marginTop: 4, whiteSpace: "normal", color: upd.last_run.ok ? undefined : "var(--danger, #b91c1c)" }}>
+                          {upd.running || upd.last_run.message === "更新进行中" ? `${t("更新进行中")}…` : upd.last_run.ok ? `${t("上次更新成功")}：${upd.last_run.message}` : `${t("上次更新失败")}：${upd.last_run.message}`}
+                          {upd.last_run.at ? ` · ${new Date(upd.last_run.at * 1000).toLocaleString(lang === "zh" ? "zh-CN" : "en-US")}` : ""}
+                        </div>
+                      )}
                     </div>
                     {updCountdown !== null ? (
                       <div style={{ padding: "10px", textAlign: "center" }}>

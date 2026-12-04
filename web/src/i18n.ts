@@ -565,6 +565,9 @@ export const EN: Record<string, string> = {
   无法在线更新: "Online update unavailable",
   更新失败: "Update failed",
   检查更新失败: "Failed to check for updates",
+  上次更新成功: "Last update succeeded",
+  上次更新失败: "Last update failed",
+  更新进行中: "Update in progress",
   // 数据清理
   数据清理: "Data cleanup",
   清理时间: "Cleanup time",
