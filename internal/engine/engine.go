@@ -130,6 +130,13 @@ type DomainView struct {
 	Proxied          bool
 	CurrentAccountID *int64
 	CurrentIP        string
+	// LiveIP 是本轮从 DNS 服务商实读到的记录值（"" = 未读到记录或未核对），
+	// LiveIPChecked 表示本轮确实读到了权威答案（含记录不存在）。
+	// CurrentIP 只是面板数据库里记的上次同步值——它和真实 DNS 脱节时，
+	// 调度器过去永远发现不了，这正是 premium.kadi.eu.org 错指到 C
+	// 却无人察觉的原因：数据库和服务账号都写着 A，就再也不会触发同步。
+	LiveIP        string
+	LiveIPChecked bool
 	FallbackActive   bool
 	Enabled          bool
 	GroupID          *int64 // nil=默认分组；1 分组最多 1 域名
@@ -1219,11 +1226,19 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 						Reason: "keepalive", Detail: fmt.Sprintf("%s 已停机，保活拉起", current.Name),
 					})
 				}
-			} else if current.Status == "Running" && current.PublicIP != "" && current.PublicIP != d.CurrentIP {
+			} else if current.Status == "Running" && current.PublicIP != "" && (current.PublicIP != d.CurrentIP || (d.LiveIPChecked && current.PublicIP != d.LiveIP)) {
+				reason := "ip_changed"
+				detail := fmt.Sprintf("%s IP 已变（%s → %s），重新同步", d.Name, ipOrDash(d.CurrentIP), current.PublicIP)
+				if d.LiveIPChecked && current.PublicIP != d.LiveIP {
+					// 真实 DNS 与服务账号不一致（数据库里的 CurrentIP
+					// 可能是对的，但记录本身在外面被改过/同步丢过）：
+					// 只看 CurrentIP 永远发现不了，必须按实读值重同步。
+					reason = "dns_mismatch"
+					detail = fmt.Sprintf("%s 实际 DNS 指向 %s，与服务账号 IP %s 不一致，重新同步", d.Name, ipOrDash(d.LiveIP), current.PublicIP)
+				}
 				plan.Actions = append(plan.Actions, Action{
 					Kind: ActionDNS, DomainID: int64Ptr(d.ID), AccountID: int64Ptr(current.ID),
-					TargetIP: current.PublicIP, Reason: "ip_changed",
-					Detail: fmt.Sprintf("%s IP 已变（%s → %s），重新同步", d.Name, ipOrDash(d.CurrentIP), current.PublicIP),
+					TargetIP: current.PublicIP, Reason: reason, Detail: detail,
 				})
 			}
 			continue
@@ -1757,6 +1772,11 @@ type CloudOps interface {
 // SetRecord 返回 changed 表示是否实际改了记录。
 type DNSOps interface {
 	SetRecord(domain *DomainView, ip string) (changed bool, err error)
+	// CurrentIP reads the live record from the DNS provider without
+	// changing it. Returns ("", false, nil) when the lookup itself
+	// failed (caller treats the round as unverified); ("", true, nil)
+	// when the record is missing.
+	CurrentIP(domain *DomainView) (liveIP string, checked bool, err error)
 }
 
 // NotifyFunc 是通知回调（event, title, body）。

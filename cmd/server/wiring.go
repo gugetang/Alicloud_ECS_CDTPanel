@@ -499,6 +499,34 @@ func (dnsOps) SetRecord(domain *engine.DomainView, ip string) (bool, error) {
 	}
 }
 
+// CurrentIP 只读 Cloudflare 上的真实记录，不改任何东西。Token 未配
+// 或查询失败时返回 checked=false，本轮调度按以前的行为继续，不报错
+// 也不写事件——核对是尽力而为，失败不该打断调度。
+func (dnsOps) CurrentIP(domain *engine.DomainView) (string, bool, error) {
+	st, _ := db.GetSettings()
+	token := strings.TrimSpace(st["cloudflare_token"])
+	if token == "" {
+		return "", false, fmt.Errorf("Cloudflare Token 未配置，无法核对 DNS")
+	}
+	zone := strings.TrimSpace(st["cloudflare_zone"])
+	if zone == "" {
+		zone = domain.Zone
+	}
+	if zone == "" {
+		if i := strings.Index(domain.Name, "."); i >= 0 {
+			zone = domain.Name[i+1:]
+		} else {
+			zone = domain.Name
+		}
+	}
+	var cached map[string]string
+	if row, err := db.GetDNSRecord(domain.ID); err == nil && row != nil && row.ZoneID != "" && row.RecordID != "" {
+		cached = map[string]string{"zone_id": row.ZoneID, "record_id": row.RecordID}
+	}
+	cl := ddns.NewClient(token)
+	return cl.LookupIP(domain.Name, zone, domain.RecordType, cached)
+}
+
 func int64Ptr(v int64) *int64 { return &v }
 
 // ---- Notifier ----

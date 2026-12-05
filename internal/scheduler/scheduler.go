@@ -143,6 +143,9 @@ type DNSResult struct {
 // the caller to convert its result type).
 type DNSClient interface {
 	Sync(domain, zone, newIP, rtype string, ttl int, proxied bool, cached map[string]string) (DNSResult, error)
+	// LookupIP reads the live record content without changing it.
+	// Returns ("", false, nil) when the record does not exist.
+	LookupIP(domain, zone, rtype string, cached map[string]string) (string, bool, error)
 }
 
 // DNSAdapter implements engine.DNSOps on top of a DNSClient. It mirrors
@@ -210,6 +213,33 @@ func (d *DNSAdapter) SetRecord(domain *engine.DomainView, ip string) (bool, erro
 	default:
 		return false, nil
 	}
+}
+
+// CurrentIP reads the live record from Cloudflare without changing it.
+// A failed lookup returns ("", false, err) and the round stays
+// unverified; a missing record returns ("", true, nil) so the planner
+// can re-sync it like any other mismatch.
+func (d *DNSAdapter) CurrentIP(domain *engine.DomainView) (string, bool, error) {
+	token := strings.TrimSpace(d.Settings["cloudflare_token"])
+	if token == "" {
+		return "", false, fmt.Errorf("Cloudflare Token 未配置，无法核对 DNS")
+	}
+	zone := strings.TrimSpace(d.Settings["cloudflare_zone"])
+	if zone == "" {
+		zone = domain.Zone
+	}
+	if zone == "" {
+		if i := strings.Index(domain.Name, "."); i >= 0 {
+			zone = domain.Name[i+1:]
+		} else {
+			zone = domain.Name
+		}
+	}
+	var cached map[string]string
+	if row, err := db.GetDNSRecord(domain.ID); err == nil && row != nil && row.ZoneID != "" && row.RecordID != "" {
+		cached = map[string]string{"zone_id": row.ZoneID, "record_id": row.RecordID}
+	}
+	return d.Client.LookupIP(domain.Name, zone, domain.RecordType, cached)
 }
 
 func isValidIP(value string) bool {
@@ -552,6 +582,61 @@ func (s *Scheduler) LastRun() map[string]interface{} {
 	return out
 }
 
+// dnsCheckFlagKey 是每轮 DNS 核对结果的 flag key，值是 ok / mismatch /
+// unknown；/api/public/status 的 dns_confirmed 只数 ok。
+func dnsCheckFlagKey(domainID int64) string {
+	return fmt.Sprintf("dns_check:%d", domainID)
+}
+
+// verifyLiveDNS reads each enabled domain's live record and records it
+// on the view. A failed lookup leaves the view unchecked, so the round
+// behaves exactly as before (no spurious sync).
+func (s *Scheduler) verifyLiveDNS(domains []engine.DomainView) {
+	dns := s.dnsOps()
+	for i := range domains {
+		if !domains[i].Enabled {
+			continue
+		}
+		ip, checked, err := dns.CurrentIP(&domains[i])
+		if err != nil || !checked {
+			continue
+		}
+		domains[i].LiveIP = ip
+		domains[i].LiveIPChecked = true
+	}
+}
+
+// recordDNSChecks persists this round's verification outcome per domain:
+// ok = 实读值与分配目标的 IP 一致；mismatch = 不一致；unknown = 本轮
+// 没读到权威答案或该域名没有分配目标。
+func recordDNSChecks(domains []engine.DomainView, plan *engine.Plan, accounts []engine.AccountView) {
+	byID := map[int64]engine.AccountView{}
+	for _, a := range accounts {
+		byID[a.ID] = a
+	}
+	for _, d := range domains {
+		if !d.Enabled {
+			continue
+		}
+		key := dnsCheckFlagKey(d.ID)
+		target, ok := plan.Assignments[d.ID]
+		if !ok || target == 0 {
+			_ = db.SetFlag(key, "unknown")
+			continue
+		}
+		tgt, ok := byID[target]
+		if !ok || tgt.PublicIP == "" || !d.LiveIPChecked {
+			_ = db.SetFlag(key, "unknown")
+			continue
+		}
+		if d.LiveIP == tgt.PublicIP {
+			_ = db.SetFlag(key, "ok")
+		} else {
+			_ = db.SetFlag(key, "mismatch")
+		}
+	}
+}
+
 // ---- RunOnce ----
 
 // RunOnce runs one reconcile round, mirroring Python run_once.
@@ -619,7 +704,13 @@ func (s *Scheduler) RunOnce(dryRun, refresh, quiet, forceDynamic bool) (*RunResu
 		}
 	}
 	views := toViews(accounts, settings, groups)
-	plan := s.engineOrDefault().PlanReconcile(views, toDomainViews(domains), cfg, now, engine.PlanOptions{
+	domViews := toDomainViews(domains)
+	// 每轮先实读一次真实 DNS（只读不改）：数据库里的 current_ip
+	// 一旦和真实记录脱节，调度器过去永远发现不了——本轮把实读值
+	// 写进视图，规划层据此决定是否重同步。读失败的域名本轮保持
+	// 未核对状态，行为与以前完全一致。
+	s.verifyLiveDNS(domViews)
+	plan := s.engineOrDefault().PlanReconcile(views, domViews, cfg, now, engine.PlanOptions{
 		FixedDoneDates:       legacyFixed,
 		LastTimeSwitchAt:     legacyAnchor,
 		Groups:               groupViews,
@@ -667,7 +758,11 @@ func (s *Scheduler) RunOnce(dryRun, refresh, quiet, forceDynamic bool) (*RunResu
 		return result, nil
 	}
 
-	executed := s.engineOrDefault().ExecutePlan(plan, views, toDomainViews(domains),
+	// 非 dry-run：把本轮的 DNS 核对结果记下来，供 /api/public/status
+	// 的 dns_confirmed 如实上报（以前它只看数据库里有没有记 IP，
+	// 记录错了也报“已确认”）。
+	recordDNSChecks(domViews, plan, views)
+	executed := s.engineOrDefault().ExecutePlan(plan, views, domViews,
 		s.cloudOps(), s.dnsOps(), notifyFn, false)
 	// Execution failures: one error event per (action, account/domain),
 	// cleared once the action succeeds again.
@@ -882,6 +977,10 @@ type errorDNSOps struct{ err error }
 
 func (e errorDNSOps) SetRecord(_ *engine.DomainView, _ string) (bool, error) {
 	return false, e.err
+}
+
+func (e errorDNSOps) CurrentIP(_ *engine.DomainView) (string, bool, error) {
+	return "", false, e.err
 }
 
 // RefreshCloudStatus refreshes due accounts and returns the updated

@@ -458,6 +458,10 @@ func (f *fakeDNS) SetRecord(d *DomainView, ip string) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeDNS) CurrentIP(_ *DomainView) (string, bool, error) {
+	return "", false, nil
+}
+
 func TestExecutePlan_OrderStartDNSStop_AndSingleFailureDoesNotInterrupt(t *testing.T) {
 	accs := []AccountView{mkAccount(1, 10, "Stopped", "1.1.1.1"), mkAccount(2, 100, "Running", "1.1.1.2")}
 	doms := []DomainView{mkDomain(1, iptr(2), "1.1.1.2")}
@@ -581,6 +585,57 @@ func TestKeepaliveSkipsManualAndIdleButStartsUnmarked(t *testing.T) {
 	}
 	if !skipped[2] || !skipped[3] {
 		t.Errorf("KeepaliveSkipped = %+v, want 2 and 3", plan.KeepaliveSkipped)
+	}
+}
+
+// LiveIP 与服务账号不一致时，即使数据库里的 CurrentIP 是对的，也要
+// 重同步真实 DNS（premium.kadi.eu.org 错指到 C 的回归用例：数据库和
+// 服务账号都写着 A，过去永远不会触发同步）。
+func TestPlanReconcile_LiveDNSMismatchResyncs(t *testing.T) {
+	cfg := DefaultConfig()
+	now := utc(2026, 12, 3, 10, 0, 0)
+	srv := mkAccount(1, 10, "Running", "47.238.1.1")
+
+	mismatch := mkDomain(1, iptr(1), "47.238.1.1")
+	mismatch.LiveIP = "8.218.186.15"
+	mismatch.LiveIPChecked = true
+	plan := PlanReconcile([]AccountView{srv}, []DomainView{mismatch}, cfg, now, PlanOptions{})
+	found := false
+	for _, a := range plan.Actions {
+		if a.Kind == ActionDNS && a.DomainID != nil && *a.DomainID == 1 &&
+			a.AccountID != nil && *a.AccountID == 1 && a.Reason == "dns_mismatch" && a.TargetIP == "47.238.1.1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("live DNS mismatch must plan a dns_mismatch resync to the serving IP, got %+v", plan.Actions)
+	}
+
+	// 实读值一致：不动作。
+	match := mkDomain(1, iptr(1), "47.238.1.1")
+	match.LiveIP = "47.238.1.1"
+	match.LiveIPChecked = true
+	plan = PlanReconcile([]AccountView{srv}, []DomainView{match}, cfg, now, PlanOptions{})
+	if hasDNSAction(plan, 1, 1) {
+		t.Errorf("matching live DNS must not plan a sync, got %+v", plan.Actions)
+	}
+
+	// 本轮没读到权威答案：行为与以前一致，不动作。
+	unchecked := mkDomain(1, iptr(1), "47.238.1.1")
+	unchecked.LiveIP = "8.218.186.15"
+	unchecked.LiveIPChecked = false
+	plan = PlanReconcile([]AccountView{srv}, []DomainView{unchecked}, cfg, now, PlanOptions{})
+	if hasDNSAction(plan, 1, 1) {
+		t.Errorf("unchecked live DNS must not plan a sync, got %+v", plan.Actions)
+	}
+
+	// 记录不存在（LiveIP 为空但已核对）：同样要重同步。
+	missing := mkDomain(1, iptr(1), "47.238.1.1")
+	missing.LiveIP = ""
+	missing.LiveIPChecked = true
+	plan = PlanReconcile([]AccountView{srv}, []DomainView{missing}, cfg, now, PlanOptions{})
+	if !hasDNSAction(plan, 1, 1) {
+		t.Errorf("missing live record must plan a resync, got %+v", plan.Actions)
 	}
 }
 

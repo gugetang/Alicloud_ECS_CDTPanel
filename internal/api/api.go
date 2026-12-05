@@ -892,9 +892,13 @@ func (s *Server) buildStatusPayload() (map[string]interface{}, error) {
 		}
 	}
 	refreshMin := refreshMinutesSetting(st)
+	// dns_confirmed 只数本轮调度实读 DNS 后确认一致的域名。以前这里
+	// 只看数据库里 current_ip 非空——记录错了也报“已确认”，正是
+	// premium.kadi.eu.org 错指到 C 却显示正常的遮羞布。flag 由调度器
+	// 每轮写入（scheduler.dnsCheckFlagKey），未核对过的不计入。
 	dnsConfirmed := 0
 	for _, d := range domains {
-		if d.CurrentIP != "" {
+		if db.GetFlag(fmt.Sprintf("dns_check:%d", d.ID)) == "ok" {
 			dnsConfirmed++
 		}
 	}

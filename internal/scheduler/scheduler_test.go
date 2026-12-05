@@ -90,8 +90,9 @@ func (f *fakeCloud) Stop(a *engine.AccountView, _ bool) error {
 }
 
 type fakeDNS struct {
-	fail map[int64]bool
-	sets []int64
+	fail   map[int64]bool
+	sets   []int64
+	liveIP map[int64]string // domain ID -> live record IP; absent = lookup unchecked
 }
 
 func (f *fakeDNS) SetRecord(d *engine.DomainView, _ string) (bool, error) {
@@ -100,6 +101,17 @@ func (f *fakeDNS) SetRecord(d *engine.DomainView, _ string) (bool, error) {
 		return false, fmt.Errorf("cloudflare boom")
 	}
 	return true, nil
+}
+
+func (f *fakeDNS) CurrentIP(d *engine.DomainView) (string, bool, error) {
+	if f.liveIP == nil {
+		return "", false, nil
+	}
+	ip, ok := f.liveIP[d.ID]
+	if !ok {
+		return "", false, nil
+	}
+	return ip, true, nil
 }
 
 type fakeEngine struct {
@@ -300,6 +312,47 @@ func TestH2PersistFilter(t *testing.T) {
 	}
 	if after.CurrentIP != "47.243.1.1" {
 		t.Errorf("H2: failed domain must keep old current_ip, got %q", after.CurrentIP)
+	}
+}
+
+// 实读 DNS 与服务账号不一致时，一轮调度就要重同步并把核对结果记为
+// mismatch（premium.kadi.eu.org 错指到 C 的回归用例）。
+func TestRunOnce_LiveDNSMismatchResyncs(t *testing.T) {
+	setupTestDB(t)
+	settings := testSettings()
+	idA := addAccount(t, "livedns-a", "Running", f64(10), 200)
+	defer func() { _ = db.DeleteAccount(idA) }()
+	dom, err := db.CreateDomain(map[string]interface{}{
+		"name": "livedns.test", "zone": "test", "group_id": 1,
+		"current_account_id": idA, "current_ip": "47.243.1.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.DeleteDomain(dom.ID) }()
+	s := &Scheduler{
+		Settings: settings, Engine: DefaultEngine{}, Cloud: &fakeCloud{},
+		DNS:      &fakeDNS{liveIP: map[int64]string{dom.ID: "8.218.186.15"}},
+		Notifier: &notify.Notifier{Settings: settings},
+		Clock:    func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) },
+	}
+	res, err := s.RunOnce(false, false, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range res.Actions {
+		if a.Kind == engine.ActionDNS && a.DomainID != nil && *a.DomainID == dom.ID &&
+			a.AccountID != nil && *a.AccountID == idA &&
+			a.Reason == "dns_mismatch" && a.TargetIP == "47.243.1.1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected a dns_mismatch resync to 47.243.1.1, got %+v", res.Actions)
+	}
+	if got := db.GetFlag(fmt.Sprintf("dns_check:%d", dom.ID)); got != "mismatch" {
+		t.Errorf("dns_check flag = %q, want mismatch", got)
 	}
 }
 

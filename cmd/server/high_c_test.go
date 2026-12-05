@@ -203,6 +203,10 @@ func (f *fakeDNSC4) SetRecord(d *engine.DomainView, ip string) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeDNSC4) CurrentIP(_ *engine.DomainView) (string, bool, error) {
+	return "", false, nil
+}
+
 // H-C4: refreshDNSForAccount only moves domains served by this account,
 // verifies the cached record shows the new IP, and fails the whole
 // replacement when a domain does not end up on the new IP.

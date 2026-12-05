@@ -136,6 +136,30 @@ func TestSyncNoRecord(t *testing.T) {
 	}
 }
 
+func TestLookupIPFound(t *testing.T) {
+	c, srv := newTestClient(newFake("8.218.186.15"))
+	defer srv.Close()
+	ip, found, err := c.LookupIP("www.example.com", "", "A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || ip != "8.218.186.15" {
+		t.Errorf("LookupIP = %q, %v, want 8.218.186.15, true", ip, found)
+	}
+}
+
+func TestLookupIPMissing(t *testing.T) {
+	c, srv := newTestClient(newFake(""))
+	defer srv.Close()
+	ip, found, err := c.LookupIP("www.example.com", "", "A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found || ip != "" {
+		t.Errorf("LookupIP = %q, %v, want \"\", false", ip, found)
+	}
+}
+
 func TestSyncSynced(t *testing.T) {
 	f := newFake("1.1.1.1")
 	c, srv := newTestClient(f)

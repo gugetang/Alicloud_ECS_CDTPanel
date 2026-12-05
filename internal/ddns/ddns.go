@@ -268,6 +268,36 @@ func resolveZone(domain, zone string, cached map[string]string) string {
 	return DeriveZone(domain)
 }
 
+// LookupIP reads the live record content from Cloudflare without
+// changing anything. It mirrors the discovery half of Sync (cached
+// record first, then find_zone_id + find_record).
+// Returns ("", false, nil) when the record does not exist.
+func (c *CloudflareClient) LookupIP(domain, zone, rtype string, cached map[string]string) (string, bool, error) {
+	var zoneID string
+	var rec *DNSRecord
+	if cached != nil && cached["zone_id"] != "" && cached["record_id"] != "" {
+		zoneID = cached["zone_id"]
+		if got := c.GetRecord(zoneID, cached["record_id"]); got != nil && got.Name == domain {
+			rec = got
+		}
+	}
+	if rec == nil {
+		var err error
+		zoneID, err = c.FindZoneID(resolveZone(domain, zone, cached))
+		if err != nil {
+			return "", false, err
+		}
+		rec, err = c.FindRecord(zoneID, domain, rtype)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if rec == nil {
+		return "", false, nil
+	}
+	return rec.Content, true, nil
+}
+
 // Sync mirrors sync: point domain at newIP.
 //
 //   - Invalid IP -> invalid_ip (no API call).
