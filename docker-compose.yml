@@ -6,10 +6,10 @@
 services:
   Alicloud_ECS_CDTPanel:
     # 镜像固定到已发布的版本，不用 latest：latest 会悄悄变，不可复现、不可审计。
-    # 注意：v2.9.2（2026-12-02 发布，含 PR #82）是最后一个 Python 版镜像；
-    # 纯 Go 版合并到 main 后，须发布新版本（如 v3.0.0），再把下面的 tag 改成
-    # 新版本号，然后 docker compose pull && up -d。升级时只改 tag 即可。
-    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:v2.9.2
+    # 当前 v3.1.4（2026-12-05）：纯 Go 版，含入口脚本自动取 socket 属组修复，
+    # 新部署直接可用在线更新。发新版后把下面的 tag 改成新版本号，
+    # 然后 docker compose pull && up -d。升级时只改 tag 即可。
+    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:v3.1.4
     container_name: Alicloud_ECS_CDTPanel
     restart: unless-stopped
     init: true
