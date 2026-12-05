@@ -9,7 +9,10 @@ ARG VERSION=dev
 ARG COMMIT_SHA=dev
 
 # ---- 前端 ----
-FROM node:22-alpine AS frontend
+# 前端产物是静态文件，与目标架构无关：用 $BUILDPLATFORM 固定在构建机
+# 原生架构上构建，避免 arm64 下 QEMU 仿真跑 npm ci 卡住（v3.1.2/3.1.3/3.1.4
+# 三次发布都卡在这一步，每次都要取消重跑）。
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts
