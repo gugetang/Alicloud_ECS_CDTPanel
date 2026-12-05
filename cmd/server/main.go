@@ -423,6 +423,11 @@ func (w webdavAdapter) Download(ctx context.Context, filename string) ([]byte, e
 }
 
 func main() {
+	// `cdt-server swap` is the detached update helper's entry point:
+	// it must not initialise the DB or start the server.
+	if len(os.Args) > 1 && os.Args[1] == "swap" {
+		os.Exit(runSwapMain(os.Args[2:]))
+	}
 	cfg := config.Load()
 	if err := os.MkdirAll(cfg.DataDir, 0755); err != nil {
 		log.Fatalf("创建数据目录失败：%v", err)
@@ -452,7 +457,10 @@ func main() {
 	}
 
 	backupSvc := backup.New(sqlDB, mk)
-	updater := update.New(cfg.Version, cfg.CommitSHA)
+	updater := update.NewWithDataDir(cfg.Version, cfg.CommitSHA, cfg.DataDir)
+	// A previous update's result survives restarts via
+	// last_update.json; load it so the popup can show it.
+	updater.LoadLastRun()
 	oauthSvc := oauth.New()
 
 	srv := api.New(cfg, mk)

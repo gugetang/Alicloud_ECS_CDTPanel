@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,52 @@ type RunResult struct {
 	At      int64  `json:"at"`
 }
 
+// LastUpdateFileName is the persisted last-update-result file in the
+// data dir. last_run used to live only in memory, so after a
+// successful update (which restarts the process) the popup could
+// never show the outcome — the new process starts with a blank
+// last_run. Persisting it lets the popup show the previous run's
+// result after a restart.
+const LastUpdateFileName = "last_update.json"
+
+// WriteLastRunFile persists an update result as JSON (atomic: temp
+// file + rename, so a reader never sees a half-written file). A
+// nil result or an empty dir is a no-op.
+func WriteLastRunFile(dir string, r *RunResult) error {
+	if dir == "" || r == nil {
+		return nil
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "."+LastUpdateFileName+".tmp")
+	if err := os.WriteFile(tmp, b, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, LastUpdateFileName))
+}
+
+// LoadLastRunFile reads the persisted last update result. A missing
+// file is not an error (nil, nil); a corrupt file is.
+func LoadLastRunFile(dir string) (*RunResult, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(filepath.Join(dir, LastUpdateFileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var r RunResult
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
 // Status is the update status payload (mirrors Python status()).
 type Status struct {
 	CurrentVersion  string     `json:"current_version"`
@@ -90,6 +137,10 @@ type Updater struct {
 	Version    string
 	CommitSHA  string
 	HTTPClient *http.Client
+	// dataDir is the panel data directory (CDT_DATA_DIR): the last
+	// update result is persisted there so it survives restarts.
+	// Empty disables persistence.
+	dataDir string
 
 	mu       sync.Mutex
 	cacheAt  time.Time
@@ -104,12 +155,58 @@ type Updater struct {
 }
 
 // New creates an Updater for the given current version and commit
-// ("dev" when not injected).
+// ("dev" when not injected). Persistence of the last update result
+// is disabled; use NewWithDataDir to enable it.
 func New(version, commit string) *Updater {
+	return NewWithDataDir(version, commit, "")
+}
+
+// NewWithDataDir is New plus the data directory used to persist the
+// last update result (last_update.json).
+func NewWithDataDir(version, commit, dataDir string) *Updater {
 	return &Updater{
 		Version:    version,
 		CommitSHA:  commit,
+		dataDir:    dataDir,
 		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+	}
+}
+
+// LoadLastRun loads the persisted last update result (if any) into
+// memory. A missing or corrupt file is ignored silently: a fresh
+// install simply has no previous update.
+func (u *Updater) LoadLastRun() {
+	if u.dataDir == "" {
+		return
+	}
+	if r, err := LoadLastRunFile(u.dataDir); err == nil && r != nil {
+		u.setLast(r)
+	}
+}
+
+// writeLastRun persists the last update result; a no-op when
+// persistence is disabled. Errors are the caller's to ignore: the
+// in-memory state is the primary record while the process lives.
+func (u *Updater) writeLastRun(r *RunResult) error {
+	if u.dataDir == "" {
+		return nil
+	}
+	return WriteLastRunFile(u.dataDir, r)
+}
+
+// refreshLastRun reloads the persisted result when the in-memory one
+// is only the "更新进行中" marker. Callers hold runMu. After a
+// restart the helper may write the real outcome a moment after this
+// process loaded the file at boot; without the refresh the marker
+// would stay stale in memory and the popup would show
+// "更新进行中…" forever. During a live update the file holds the
+// same marker, so the refresh is a no-op there.
+func (u *Updater) refreshLastRun() {
+	if u.dataDir == "" || u.lastRun == nil || u.lastRun.Message != "更新进行中" {
+		return
+	}
+	if r, err := LoadLastRunFile(u.dataDir); err == nil && r != nil {
+		u.lastRun = r
 	}
 }
 
@@ -130,6 +227,7 @@ func (u *Updater) Status() Status {
 	st.CheckedAt = u.cacheAt.Unix()
 	u.mu.Unlock()
 	u.runMu.Lock()
+	u.refreshLastRun()
 	st.Running = u.running
 	st.LastRun = u.lastRun
 	u.runMu.Unlock()
@@ -347,17 +445,28 @@ func isNewerRelease(latestTag, latestSHA, currentVersion, currentCommit string) 
 
 // ---------------- self-update via the Docker socket ----------------
 
-// doUpdate runs in the background: pull the image, recreate the
-// container from the old one's inspect config, start it. The panel
-// process exits with the old container; callers only get "started".
+// doUpdate runs in the background: pull the image, create the new
+// container and hand the swap to a detached helper container. The
+// panel process exits with the old container once the helper stops
+// it, so the swap itself must NOT run here — stopping our own
+// container would kill this process mid-swap (the v3.1.5 stall).
 func (u *Updater) doUpdate() {
 	u.setRunning(true)
-	u.setLast(&RunResult{OK: false, Message: "更新进行中", At: time.Now().Unix()})
+	inProgress := &RunResult{OK: false, Message: "更新进行中", At: time.Now().Unix()}
+	u.setLast(inProgress)
+	// Persist the in-progress marker first: the old process is about
+	// to die, and the new process loads this file at startup.
+	_ = u.writeLastRun(inProgress)
 	err := u.runUpdate()
 	if err != nil {
-		u.setLast(&RunResult{OK: false, Message: err.Error(), At: time.Now().Unix()})
+		r := &RunResult{OK: false, Message: err.Error(), At: time.Now().Unix()}
+		u.setLast(r)
+		_ = u.writeLastRun(r)
 	} else {
-		u.setLast(&RunResult{OK: true, Message: "已更新并重启", At: time.Now().Unix()})
+		// The helper owns the rest; leave last_run as "更新进行中"
+		// — the helper overwrites the file with the real outcome,
+		// and Status refreshes a stale marker from disk.
+		u.setLast(inProgress)
 	}
 	u.setRunning(false)
 }
@@ -384,18 +493,132 @@ func (u *Updater) runUpdate() error {
 		return err
 	}
 	tmpName := spec.name + "-updating"
+	// A previous run may have left a stale -updating container (as
+	// the v3.1.5 stall did); clear it so create does not hit a name
+	// conflict. Best effort: a running -updating refuses a plain
+	// remove and the error surfaces at create instead.
+	_ = cli.removeContainer(tmpName)
 	// Create the new container (not started) first: if creation
 	// fails, the old container is untouched.
 	newID, err := cli.createContainer(tmpName, spec)
 	if err != nil {
 		return err
 	}
-	_ = cli.stopContainer(spec.id, 10)
-	_ = cli.removeContainer(spec.id)
-	if err := cli.renameContainer(newID, spec.name); err != nil {
+	// Hand the swap to a detached helper container and return: the
+	// helper runs the same just-pulled :latest image with
+	// `cdt-server swap` and the socket + data mounts (the image
+	// entrypoint passes its args through and drops to cdt with the
+	// socket group), so it survives the old container's death and
+	// finishes stop/remove/rename/start on its own.
+	if _, err := createSwapHelper(cli, spec, newID, u.dataDir); err != nil {
+		// The old container is still alive: drop the orphaned new
+		// container so a retry does not hit a name conflict.
+		_ = cli.removeContainer(newID)
 		return err
 	}
-	return cli.startContainer(newID)
+	return nil
+}
+
+// RunSwap performs the container swap: stop the old container,
+// remove it, rename the new one to the old name and start it. It is
+// the `cdt-server swap` subcommand's entry point; the panel's own
+// updater never calls it directly, because stopping the panel's
+// container would kill the updater itself.
+func RunSwap(oldID, newID, name string) error {
+	return runSwap(newDockerClient(), oldID, newID, name)
+}
+
+// runSwap is the swap sequence: stop old -> remove old -> rename new
+// -> start new. It stops at the first error so a half-done swap is
+// visible in the returned error instead of being papered over.
+func runSwap(cli *dockerClient, oldID, newID, name string) error {
+	if err := cli.stopContainer(oldID, 10); err != nil {
+		return fmt.Errorf("停止旧容器失败：%w", err)
+	}
+	if err := cli.removeContainer(oldID); err != nil {
+		return fmt.Errorf("删除旧容器失败：%w", err)
+	}
+	if err := cli.renameContainer(newID, name); err != nil {
+		return fmt.Errorf("改名新容器失败：%w", err)
+	}
+	if err := cli.startContainer(newID); err != nil {
+		return fmt.Errorf("启动新容器失败：%w", err)
+	}
+	return nil
+}
+
+// swapHelperName is the detached helper's container name.
+func swapHelperName(name string) string { return name + "-swap" }
+
+// swapHelperBody renders the helper container's create body: the
+// just-pulled :latest image, `cdt-server swap` as the command, the
+// server's environment (so CDT_DATA_DIR resolves to the same data
+// dir) and the socket + data mounts. No ports: the helper only talks
+// to the Docker socket. AutoRemove: it exits on its own once the
+// swap is done.
+func swapHelperBody(spec *containerSpec, newID, dataDir string) map[string]interface{} {
+	binds := append([]string{}, spec.binds...)
+	hasSocket := false
+	for _, b := range binds {
+		if strings.HasPrefix(b, DockerSocket+":") {
+			hasSocket = true
+			break
+		}
+	}
+	if !hasSocket {
+		binds = append(binds, DockerSocket+":"+DockerSocket)
+	}
+	env := append([]string{}, spec.env...)
+	hasDataDir := false
+	for _, e := range env {
+		if strings.HasPrefix(e, "CDT_DATA_DIR=") {
+			hasDataDir = true
+			break
+		}
+	}
+	if !hasDataDir && dataDir != "" {
+		env = append(env, "CDT_DATA_DIR="+dataDir)
+	}
+	vols := map[string]interface{}{}
+	for _, b := range binds {
+		parts := strings.Split(b, ":")
+		if len(parts) >= 2 && parts[1] != "" {
+			vols[parts[1]] = struct{}{}
+		}
+	}
+	body := map[string]interface{}{
+		"Image": ImageRepo + ":" + ImageTag,
+		"Cmd":   []string{"/app/cdt-server", "swap", spec.id, newID, spec.name},
+		"HostConfig": map[string]interface{}{
+			"Binds":         binds,
+			"AutoRemove":    true,
+			"NetworkMode":   "none",
+			"RestartPolicy": map[string]interface{}{"Name": "no"},
+		},
+	}
+	if len(env) > 0 {
+		body["Env"] = env
+	}
+	if len(vols) > 0 {
+		body["Volumes"] = vols
+	}
+	return body
+}
+
+// createSwapHelper creates and starts the detached helper container
+// that performs the swap. A stale helper from a previous run is
+// removed first (best effort).
+func createSwapHelper(cli *dockerClient, spec *containerSpec, newID, dataDir string) (string, error) {
+	name := swapHelperName(spec.name)
+	_ = cli.removeContainer(name)
+	id, err := cli.createContainerRaw(name, swapHelperBody(spec, newID, dataDir))
+	if err != nil {
+		return "", fmt.Errorf("创建更新辅助容器失败：%w", err)
+	}
+	if err := cli.startContainer(id); err != nil {
+		return "", fmt.Errorf("启动更新辅助容器失败：%w", err)
+	}
+	return id, nil
 }
 
 // containerSpec is the rebuild config derived from the old
@@ -542,10 +765,20 @@ type dockerClient struct {
 	http *http.Client
 }
 
+// dockerSocketPath is the unix socket newDockerClient dials; tests
+// point it at a fake Docker server.
+var dockerSocketPath = DockerSocket
+
 func newDockerClient() *dockerClient {
+	return newDockerClientForSocket(dockerSocketPath)
+}
+
+// newDockerClientForSocket builds a client against an arbitrary unix
+// socket path (tests use a fake Docker server).
+func newDockerClientForSocket(socketPath string) *dockerClient {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", DockerSocket)
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		},
 	}
 	return &dockerClient{http: &http.Client{Transport: tr}}
@@ -623,8 +856,14 @@ func (d *dockerClient) inspectContainer(name string) (map[string]interface{}, er
 }
 
 func (d *dockerClient) createContainer(name string, spec *containerSpec) (string, error) {
+	return d.createContainerRaw(name, spec.createBody())
+}
+
+// createContainerRaw creates a container from an arbitrary create
+// body (the swap helper's body is not a containerSpec).
+func (d *dockerClient) createContainerRaw(name string, body map[string]interface{}) (string, error) {
 	_, data, err := d.do(http.MethodPost,
-		"/containers/create?name="+url.QueryEscape(name), spec.createBody())
+		"/containers/create?name="+url.QueryEscape(name), body)
 	if err != nil {
 		return "", err
 	}
