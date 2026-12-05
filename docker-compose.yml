@@ -6,10 +6,11 @@
 services:
   Alicloud_ECS_CDTPanel:
     # 镜像固定到已发布的版本，不用 latest：latest 会悄悄变，不可复现、不可审计。
-    # 当前 v3.1.5（2026-12-05）：纯 Go 版，前端阶段在构建机原生架构上构建
-    #（修 arm64 下 QEMU 跑 npm ci 卡住的问题）。发新版后把下面的 tag 改成
-    # 新版本号，然后 docker compose pull && up -d。升级时只改 tag 即可。
-    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:v3.1.5
+    # 当前 v3.1.6（2026-12-05）：纯 Go 版，在线更新改走独立辅助容器换容器
+    #（修旧版更新程序停掉自己导致卡住的问题），更新结果持久化到磁盘。
+    # 发新版后把下面的 tag 改成新版本号，然后 docker compose pull && up -d。
+    # 升级时只改 tag 即可。
+    image: ghcr.io/gugetang/alicloud_ecs_cdtpanel:v3.1.6
     container_name: Alicloud_ECS_CDTPanel
     restart: unless-stopped
     init: true
