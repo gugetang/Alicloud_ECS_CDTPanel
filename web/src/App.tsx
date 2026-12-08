@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type DragEvent as ReactDragEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type DragEvent as ReactDragEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { get, post, put, del, getToken, setToken, getRememberedUsername, setRememberedUsername } from "./api";
 import { getLang, translate, trStatus, useI18n } from "./i18n";
 import { groupMemberDot } from "./memberDot";
@@ -19,7 +19,7 @@ const secretBlurRestore = (e: { target: HTMLInputElement }, configured: boolean)
 
 const TABS: [Tab, string][] = [
   ["dash", "运行概览"], ["accounts", "实例管理"],
-  ["groups", "分组管理"], ["domains", "域名管理"], ["config", "设置"],
+  ["groups", "分组管理"], ["domains", "域名管理"], ["config", "系统设置"],
 ];
 
 // 设置页内的子标签（从左到右）：全局设置、账号设置、站点设置、通知设置、日志统计
@@ -106,8 +106,10 @@ const TZ_FALLBACK = [
   { value: "Australia/Sydney", label: "悉尼 Australia/Sydney" },
 ];
 
-// 按键式选择（全站统一）：选中主题色边框+浅底深色字、未选灰框，见 styles.css 的 .seg。
-// value 为 "" 时表示“未选/跟随系统”，所有按钮都是灰框（分组新建时无默认选中）。
+// 按键式选择（全站统一）：滑动圆角矩形指示器（与一级导航同款，不是胶囊），
+// 指示器是 70% 主题色填充，选中项白字加粗，未选是默认文字色；指示器位置按
+// 选中按钮的 offsetLeft/width 量，见 styles.css 的 .slide-seg。
+// value 为 "" 时表示“未选/跟随系统”，不显示指示器（分组新建时无默认选中）。
 function Seg({ value, options, onChange }: {
   value: string;
   // sub：选项的第二行小字（如“自定义”按钮下面显示已填数值“5 分钟”）；
@@ -115,10 +117,28 @@ function Seg({ value, options, onChange }: {
   options: { value: string; label: string; title?: string; sub?: string }[];
   onChange: (v: string) => void;
 }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [ind, setInd] = useState<{ left: number; width: number } | null>(null);
+  // 选项文案签名：选项增减或“自定义”数值变化会改按钮宽度，要重算指示器；
+  // 直接依赖 options 数组会在每次渲染都触发（调用方每次传新数组），用签名字符串才稳定。
+  const sig = options.map((o) => `${o.value}|${o.label}|${o.sub || ""}`).join(";");
+  const layout = () => {
+    const el = ref.current;
+    if (!el) return;
+    const btn = el.querySelector<HTMLButtonElement>("button.slide-on");
+    if (btn) setInd({ left: btn.offsetLeft, width: btn.offsetWidth });
+    else setInd(null);
+  };
+  useLayoutEffect(layout, [value, sig]);
+  useEffect(() => {
+    window.addEventListener("resize", layout);
+    return () => window.removeEventListener("resize", layout);
+  }, []);
   return (
-    <div className="seg">
+    <div className="slide-seg" ref={ref}>
+      {ind && <span className="slide-ind" style={{ left: ind.left, width: ind.width }} />}
       {options.map((o) => (
-        <button key={o.value} type="button" className={value === o.value ? "seg-on" : ""} title={o.title} onClick={() => onChange(o.value)}>
+        <button key={o.value} type="button" className={value === o.value ? "slide-on" : ""} title={o.title} onClick={() => onChange(o.value)}>
           {o.label}
           {o.sub ? <span className="seg-sub">{o.sub}</span> : null}
         </button>
@@ -171,19 +191,15 @@ function ThemeIcon({ theme, size = 18 }: { theme: string; size?: number }) {
   return (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4" /><line x1="12" y1="1" x2="12" y2="3" /><line x1="12" y1="21" x2="12" y2="23" /><line x1="4.22" y1="4.22" x2="5.64" y2="5.64" /><line x1="18.36" y1="18.36" x2="19.78" y2="19.78" /><line x1="1" y1="12" x2="3" y2="12" /><line x1="21" y1="12" x2="23" y2="12" /><line x1="4.22" y1="19.78" x2="5.64" y2="18.36" /><line x1="18.36" y1="5.64" x2="19.78" y2="4.22" /></svg>);
 }
 
-// 主题风格：5 种配色（只改按钮与边框，磨砂底色不变）；右上角调色板图标下拉用。
+// 主题风格：5 种配色（用户 2026-12-08 定，70% 不透明，只改按钮与边框，
+// 磨砂底色与亮/暗主题不变）；系统设置里“主题风格”滑动选择用。
 const ACCENTS = [
-  { id: "emerald", zh: "森之韵", en: "Emerald", gradient: "linear-gradient(135deg,#a7f3d0,#10b981)" },
-  { id: "deepblue", zh: "深海谧", en: "Deep Blue", gradient: "linear-gradient(135deg,#bfdbfe,#3b82f6)" },
-  { id: "warmsun", zh: "暖阳橘", en: "Warm Sun", gradient: "linear-gradient(135deg,#fed7aa,#f97316)" },
-  { id: "nebula", zh: "紫微星", en: "Nebula", gradient: "linear-gradient(135deg,#ddd6fe,#8b5cf6)" },
-  { id: "crimson", zh: "绯红月", en: "Crimson", gradient: "linear-gradient(135deg,#fecaca,#ef4444)" },
+  { id: "emerald", zh: "森之韵", en: "Emerald", gradient: "linear-gradient(135deg,rgba(76,175,80,0.35),rgba(76,175,80,0.7))" },
+  { id: "deepblue", zh: "深海谧", en: "Deep Blue", gradient: "linear-gradient(135deg,rgba(33,150,243,0.35),rgba(33,150,243,0.7))" },
+  { id: "warmsun", zh: "暖阳橘", en: "Warm Sun", gradient: "linear-gradient(135deg,rgba(255,152,0,0.35),rgba(255,152,0,0.7))" },
+  { id: "nebula", zh: "紫微星", en: "Nebula", gradient: "linear-gradient(135deg,rgba(156,39,176,0.35),rgba(156,39,176,0.7))" },
+  { id: "crimson", zh: "绯红月", en: "Crimson", gradient: "linear-gradient(135deg,rgba(244,67,54,0.35),rgba(244,67,54,0.7))" },
 ];
-
-// 调色板图标（主题风格选择）：圆盘 + 色点。
-function PaletteIcon({ size = 18 }: { size?: number }) {
-  return (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22C6.49 22 2 17.51 2 12S6.49 2 12 2s10 4.04 10 9c0 3-2.5 5-5 5H12c-1.66 0-3 1.34-3 3 0 1.66 1.34 3 3 3z" /><circle cx="6.5" cy="11.5" r="1.2" fill="currentColor" stroke="none" /><circle cx="9.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" /><circle cx="14.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" /><circle cx="17.5" cy="11.5" r="1.2" fill="currentColor" stroke="none" /></svg>);
-}
 
 // 消息铃铛图标（面板更新通知）：只有有更新时才显示。
 function BellIcon({ size = 18 }: { size?: number }) {
@@ -586,7 +602,6 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
   const [msg, setMsg] = useState("");
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
-  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const submit = async () => {
     if (pw.length < 6) { setMsg(t("密码至少 6 位")); return; }
     if (pw !== pw2) { setMsg(t("两次密码不一致")); return; }
@@ -600,7 +615,7 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
     <>
     <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
       <div className="theme-menu">
-        <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setAccentMenuOpen(false); }}>
+        <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); }}>
           <span className="lang-on">{lang === "zh" ? "中" : "En"}</span>
         </button>
         {langMenuOpen && (
@@ -620,7 +635,7 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
         )}
       </div>
       <div className="theme-menu">
-        <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setAccentMenuOpen(false); }}>
+        <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); }}>
           <ThemeIcon theme={theme} size={18} />
         </button>
         {themeMenuOpen && (
@@ -632,25 +647,6 @@ function SetupScreen({ onDone, onSkip, theme, setTheme, accent, setAccent }: { o
                   <span className="menu-ico"><ThemeIcon theme={v} /></span>
                   <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
                   <span className="menu-check">{theme === v ? "✓" : ""}</span>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
-      <div className="theme-menu">
-        <button className="btn ghost theme-btn" aria-label={t("主题风格")} title={t("主题风格")} onClick={() => { setAccentMenuOpen(!accentMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); }}>
-          <PaletteIcon size={18} />
-        </button>
-        {accentMenuOpen && (
-          <>
-            <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
-            <div className="menu">
-              {ACCENTS.map((a) => (
-                <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)} title={t("切换到{name}配色", { name: lang === "zh" ? a.zh : a.en })}>
-                  <span className="menu-swatch" style={{ background: a.gradient }} />
-                  <span>{lang === "zh" ? a.zh : a.en}</span>
-                  <span className="menu-check">{accent === a.id ? "✓" : ""}</span>
                 </button>
               ))}
             </div>
@@ -682,13 +678,12 @@ function LoginScreen({ info, oauthMsg, onDone, theme, setTheme, accent, setAccen
   const { lang, setLang, t } = useI18n();
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
-  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
 
   return (
     <>
       <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
         <div className="theme-menu">
-          <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setAccentMenuOpen(false); }}>
+          <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={() => { setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); }}>
             <span className="lang-on">{lang === "zh" ? "中" : "En"}</span>
           </button>
           {langMenuOpen && (
@@ -708,7 +703,7 @@ function LoginScreen({ info, oauthMsg, onDone, theme, setTheme, accent, setAccen
           )}
         </div>
         <div className="theme-menu">
-          <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setAccentMenuOpen(false); }}>
+          <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={() => { setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); }}>
             <ThemeIcon theme={theme} size={18} />
           </button>
           {themeMenuOpen && (
@@ -720,25 +715,6 @@ function LoginScreen({ info, oauthMsg, onDone, theme, setTheme, accent, setAccen
                     <span className="menu-ico"><ThemeIcon theme={v} /></span>
                     <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
                     <span className="menu-check">{theme === v ? "✓" : ""}</span>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-        <div className="theme-menu">
-          <button className="btn ghost theme-btn" aria-label={t("主题风格")} title={t("主题风格")} onClick={() => { setAccentMenuOpen(!accentMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); }}>
-            <PaletteIcon size={18} />
-          </button>
-          {accentMenuOpen && (
-            <>
-              <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
-              <div className="menu">
-                {ACCENTS.map((a) => (
-                  <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)} title={t("切换到{name}配色", { name: lang === "zh" ? a.zh : a.en })}>
-                    <span className="menu-swatch" style={{ background: a.gradient }} />
-                    <span>{lang === "zh" ? a.zh : a.en}</span>
-                    <span className="menu-check">{accent === a.id ? "\u2713" : ""}</span>
                   </button>
                 ))}
               </div>
@@ -1914,7 +1890,8 @@ export default function App() {
   });
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
-  const [accentMenuOpen, setAccentMenuOpen] = useState(false);
+  // 手机端右上角折叠菜单：图标收进面板时打开（styles.css 的 .header-icons.open）。
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [upd, setUpd] = useState<any>(null);
   const [updMenuOpen, setUpdMenuOpen] = useState(false);
   const [updBusy, setUpdBusy] = useState(false);
@@ -2091,6 +2068,20 @@ export default function App() {
 
   // ---------- 登录门：首次设置 / 登录 / 已登录 ----------
   const [authState, setAuthState] = useState<"loading" | "setup" | "public" | "authed">("loading");
+  // 一级导航滑动指示器：按选中按钮的 offsetLeft/width 定位（styles.css 的 .nav-ind）。
+  const [navInd, setNavInd] = useState<{ left: number; width: number } | null>(null);
+  const layoutNavInd = () => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const btn = nav.querySelector<HTMLButtonElement>("button.active");
+    if (btn) setNavInd({ left: btn.offsetLeft, width: btn.offsetWidth });
+    else setNavInd(null);
+  };
+  useLayoutEffect(layoutNavInd, [tab, authState, lang]);
+  useEffect(() => {
+    window.addEventListener("resize", layoutNavInd);
+    return () => window.removeEventListener("resize", layoutNavInd);
+  }, []);
   // authState 的 ref 镜像：cdt-unauthorized 事件处理里读最新值，避免闭包过期。
   const authStateRef = useRef(authState);
   authStateRef.current = authState;
@@ -2177,13 +2168,14 @@ export default function App() {
       )}
     </button>
   );
-  // 状态圆点排序按钮：绿/黄/灰/红（Φ14px），选中放大 1.5 倍（21px），与未选中拉开差距才看得出来。
+  // 状态圆点排序按钮：只留圆点（无框体、无文字，文字只放 title 悬停提示），
+  // 点圆点把该组排前面，再点一次恢复默认顺序；只改显示顺序。
   const StatusSortDots = ({ sort, onToggle }: { sort: SortGroup | null; onToggle: (g: SortGroup) => void }) => (
     <div className="status-sort-dots">
       {([["green", t("在线")], ["yellow", t("排队")], ["gray", t("离队")], ["red", t("停机")]] as [SortGroup, string][]).map(([g, label]) => (
         <button key={g} type="button" className={`status-dot-btn${sort === g ? " active" : ""}`}
           title={label}
-          onClick={() => onToggle(g)}><span className="status-dot" style={{ background: dotColor(g) }} />{label}</button>
+          onClick={() => onToggle(g)}><span className="status-dot" style={{ background: dotColor(g) }} /></button>
       ))}
     </div>
   );
@@ -2609,14 +2601,14 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <div className="row" style={{ justifyContent: "space-between" }}>
+        <div className="row header-top" style={{ justifyContent: "space-between" }}>
           <div className="row" style={{ alignItems: "center", gap: 10 }}>
             {(settings?.site_logo || settings?.site_logo_default) ? (
               <img src="/api/settings/logo" alt="logo" className="site-logo" />
             ) : null}
             <h1 style={{ margin: 0 }}>{(settings?.site_name as string) || "CDT 面板"}</h1>
           </div>
-          <div className="row">
+          <div className={`row header-icons${headerMenuOpen ? " open" : ""}`}>
             {/* 铃铛常驻显示：有更新时带红点角标，没更新时点开能看当前/最新版本、手动检查更新。未登录时隐藏（更新操作要登录）。 */}
             {authState === "authed" && (<div className="theme-menu">
               <button className="btn ghost theme-btn" style={{ position: "relative" }} aria-label={t("面板更新")} title={t("面板更新")} onClick={(e) => {
@@ -2629,9 +2621,10 @@ export default function App() {
                   // 只靠登录后那一次查询，失败的更新要等下次登录才看得到。
                   get("/api/update/status").then((r: any) => setUpd(r)).catch(() => {});
                 }
-                setUpdMenuOpen(!updMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); setAccentMenuOpen(false);
+                setUpdMenuOpen(!updMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false);
               }}>
                 <BellIcon size={18} />
+                <span className="header-icon-label">{t("面板更新")}</span>
                 {upd?.update_available && <span className="bell-dot" />}
               </button>
               {updMenuOpen && (
@@ -2698,18 +2691,19 @@ export default function App() {
                 )}
             </div>)}
             <div className="theme-menu">
-              <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={(e) => { flipMenu("lang", 200, e); setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setAccentMenuOpen(false); setUpdMenuOpen(false); }}>
+              <button className="btn ghost lang-btn" aria-label={t("语言")} title={t("语言")} onClick={(e) => { flipMenu("lang", 200, e); setLangMenuOpen(!langMenuOpen); setThemeMenuOpen(false); setUpdMenuOpen(false); }}>
                 <span className="lang-on">{lang === "zh" ? "中" : "En"}</span>
+                <span className="header-icon-label">{t("语言")}</span>
               </button>
               {langMenuOpen && (
                 <>
                   <div className="menu-backdrop" onClick={() => setLangMenuOpen(false)} />
                   <div className={menuLeft.lang ? "menu menu-left" : "menu"}>
-                    <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); }} title={t("切换到简体中文")}>
+                    <button className={lang === "zh" ? "sel" : ""} onClick={() => { setLang("zh"); setLangMenuOpen(false); setHeaderMenuOpen(false); }} title={t("切换到简体中文")}>
                       <span>简体中文</span>
                       <span className="menu-check">{lang === "zh" ? "✓" : ""}</span>
                     </button>
-                    <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); }} title={t("切换到英文")}>
+                    <button className={lang === "en" ? "sel" : ""} onClick={() => { setLang("en"); setLangMenuOpen(false); setHeaderMenuOpen(false); }} title={t("切换到英文")}>
                       <span>English</span>
                       <span className="menu-check">{lang === "en" ? "✓" : ""}</span>
                     </button>
@@ -2718,37 +2712,19 @@ export default function App() {
               )}
             </div>
             <div className="theme-menu">
-              <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={(e) => { flipMenu("theme", 200, e); setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setAccentMenuOpen(false); setUpdMenuOpen(false); }}>
+              <button className="btn ghost theme-btn" aria-label={t("主题")} title={t("主题")} onClick={(e) => { flipMenu("theme", 200, e); setThemeMenuOpen(!themeMenuOpen); setLangMenuOpen(false); setUpdMenuOpen(false); }}>
                 <ThemeIcon theme={theme} size={18} />
+                <span className="header-icon-label">{t("主题")}</span>
               </button>
               {themeMenuOpen && (
                 <>
                   <div className="menu-backdrop" onClick={() => setThemeMenuOpen(false)} />
                   <div className={menuLeft.theme ? "menu menu-left" : "menu"}>
                     {(["light", "dark", "system"] as const).map((v) => (
-                      <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); }} title={t("切换到{theme}主题", { theme: v === "light" ? t("亮色") : v === "dark" ? t("暗色") : t("跟随系统") })}>
+                      <button key={v} className={theme === v ? "sel" : ""} onClick={() => { setTheme(v); setThemeMenuOpen(false); setHeaderMenuOpen(false); }} title={t("切换到{theme}主题", { theme: v === "light" ? t("亮色") : v === "dark" ? t("暗色") : t("跟随系统") })}>
                         <span className="menu-ico"><ThemeIcon theme={v} /></span>
                         <span>{t(v === "light" ? "亮色" : v === "dark" ? "暗色" : "跟随系统")}</span>
                         <span className="menu-check">{theme === v ? "✓" : ""}</span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-        <div className="theme-menu">
-              <button className="btn ghost theme-btn" aria-label={t("主题风格")} title={t("主题风格")} onClick={(e) => { flipMenu("accent", 200, e); setAccentMenuOpen(!accentMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); setUpdMenuOpen(false); }}>
-            <PaletteIcon size={18} />
-          </button>
-          {accentMenuOpen && (
-            <>
-                  <div className="menu-backdrop" onClick={() => setAccentMenuOpen(false)} />
-                  <div className={menuLeft.accent ? "menu menu-left" : "menu"}>
-                    {ACCENTS.map((a) => (
-                      <button key={a.id} className={accent === a.id ? "sel" : ""} onClick={() => setAccent(a.id)} title={t("切换到{name}配色", { name: lang === "zh" ? a.zh : a.en })}>
-                        <span className="menu-swatch" style={{ background: a.gradient }} />
-                        <span>{lang === "zh" ? a.zh : a.en}</span>
-                        <span className="menu-check">{accent === a.id ? "\u2713" : ""}</span>
                       </button>
                     ))}
                   </div>
@@ -2761,29 +2737,37 @@ export default function App() {
                 setToken(null);
                 setTab("dash");
                 setAuthState("public");
+                setHeaderMenuOpen(false);
               }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
                   <polyline points="16 17 21 12 16 7" />
                   <line x1="21" y1="12" x2="9" y2="12" />
                 </svg>
+                <span className="header-icon-label">{t("退出登录")}</span>
               </button>
             ) : (
-              <button className="btn ghost theme-btn" aria-label={t("登录")} title={t("登录")} onClick={() => openLoginModal()}>
+              <button className="btn ghost theme-btn" aria-label={t("登录")} title={t("登录")} onClick={() => { setHeaderMenuOpen(false); openLoginModal(); }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
                   <polyline points="10 17 15 12 10 7" />
                   <line x1="15" y1="12" x2="3" y2="12" />
                 </svg>
+                <span className="header-icon-label">{t("登录")}</span>
               </button>
             )}
           </div>
+          {/* 手机端右上角折叠：图标收进面板，只留一个 ⋮ 按钮（桌面端隐藏） */}
+          <button className="btn ghost theme-btn header-more" aria-label={t("更多")} title={t("更多")} onClick={() => { setHeaderMenuOpen(!headerMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); setUpdMenuOpen(false); }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
+          </button>
+          {headerMenuOpen && <div className="menu-backdrop" onClick={() => setHeaderMenuOpen(false)} />}
         </div>
         <p>{(settings?.site_intro as string)?.trim() ? (settings.site_intro as string) : (tab === "dash" ? t("掌握账户流量、VPS 状态和域名分配。") : tab === "accounts" ? t("管理中国站与国际站账户，按需覆盖全局调度参数。") : tab === "groups" ? t("一个分组只选一种切换模式，1 个分组最多绑定 1 个域名。") : tab === "domains" ? t("管理 Cloudflare 域名，保留现有分配并按需切换账户。") : subTab === "settings" ? t("设置调度规则。") : subTab === "account" ? t("登录与安全、备份与恢复。") : subTab === "notify" ? t("每日推送与事件通知。可同时启用 E-Mail 和 Telegram。") : subTab === "logs" ? t("最近的事件记录，最新的在前面。") : t("货币结算。"))}</p>
         {/* 导航放进页眉里：和页眉一起固定在顶部，滚动时始终可见；手机端
             仍是一行横向滑动（见 styles.css 里 nav 的手机端规则）。 */}
         {authState === "authed" && (
-          <nav ref={navRef}>{TABS.map(([k, label]) => (
+          <nav ref={navRef}>{navInd && <span className="nav-ind" style={{ left: navInd.left, width: navInd.width }} />}{TABS.map(([k, label]) => (
             <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)} title={t("切换到{label}", { label: t(label) })}>{t(label)}</button>
           ))}</nav>
         )}
@@ -3257,6 +3241,19 @@ export default function App() {
       {tab === "config" && subTab === "other" && (
         <>
           <SiteInfoCard settings={settings} setMsg={setMsg} load={load} />
+          <div className="card"><h2>{t("主题设置")}</h2>
+            <p className="muted">{t("页面外观，与页眉右上角的主题切换同步。")}</p>
+            <div style={{ paddingLeft: "2em" }}>
+              <label className="lbl">{t("主题")}</label>
+              <Seg value={theme} options={[
+                { value: "system", label: t("跟随系统") },
+                { value: "light", label: t("亮色") },
+                { value: "dark", label: t("暗色") },
+              ]} onChange={(v) => setTheme(v)} />
+              <label className="lbl" style={{ marginTop: 16 }}>{t("主题风格")}</label>
+              <Seg value={accent} options={ACCENTS.map((a) => ({ value: a.id, label: lang === "zh" ? a.zh : a.en }))} onChange={(v) => setAccent(v)} />
+            </div>
+          </div>
           <div className="card"><h2>{t("货币结算")}</h2>
             <div style={{ paddingLeft: "2em" }}>
             <label className="lbl">{t("结算货币")}</label>
