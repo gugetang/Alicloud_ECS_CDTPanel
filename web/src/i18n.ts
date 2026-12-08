@@ -87,6 +87,7 @@ export const EN: Record<string, string> = {
   退出登录: "Sign out",
   // 导航 / 页眉
   设置: "Settings",
+  系统设置: "System Settings",
   运行概览: "Overview",
   实例管理: "Instance Management",
   分组管理: "Group Management",
