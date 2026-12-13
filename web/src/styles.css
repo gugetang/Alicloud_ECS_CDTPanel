@@ -8,17 +8,17 @@
    5 种主题风格（用户 2026-12-08 定）：绿/蓝/橙/紫/红，均为 70% 不透明，
    只用于按钮与边框（--accent），亮/暗主题底色与文字色不动、仍跟随系统。 */
 :root {
-  --accent:#3a5377; --accent-bg:#1e3045; --accent-border:#3a5377; --accent-text:#3a9bdd; --green:#34A853; --red:#EA4335;
+  --accent:rgba(33,150,243,0.7); --green:#34A853; --red:#EA4335;
   --dot-blue:#4285F4; --dot-green:#34A853; --dot-yellow:#FBBC04; --dot-red:#EA4335; --dot-gray:#9AA0A6;
 }
 /* 主题风格：5 种配色（70% 不透明，与 App.tsx 里 ACCENTS 一致），点卡片即切换，
    App.tsx 里 setAccent 写 <html data-accent>，只改 --accent（按钮与边框），
    磨砂底色与页面底色不变。:root 的蓝只作 JS 运行前的 fallback。 */
-html[data-accent="emerald"] { --accent:#53773a; --accent-bg:#30451e; --accent-border:#53773a; --accent-text:#87dd3a; }
-html[data-accent="deepblue"] { --accent:#3a5377; --accent-bg:#1e3045; --accent-border:#3a5377; --accent-text:#3a9bdd; }
-html[data-accent="warmsun"] { --accent:#77533a; --accent-bg:#45301e; --accent-border:#77533a; --accent-text:#dd873a; }
-html[data-accent="nebula"] { --accent:#533a77; --accent-bg:#301e45; --accent-border:#533a77; --accent-text:#9d5add; }
-html[data-accent="crimson"] { --accent:#773a3a; --accent-bg:#451e1e; --accent-border:#773a3a; --accent-text:#dd4a3a; }
+html[data-accent="emerald"] { --accent:rgba(76,175,80,0.7); }
+html[data-accent="deepblue"] { --accent:rgba(33,150,243,0.7); }
+html[data-accent="warmsun"] { --accent:rgba(255,152,0,0.7); }
+html[data-accent="nebula"] { --accent:rgba(156,39,176,0.7); }
+html[data-accent="crimson"] { --accent:rgba(244,67,54,0.7); }
 html[data-theme="dark"] {
   --bg:#0b1220; --card:rgba(71,85,105,0.5); --card2:rgba(71,85,105,0.5);
   /* 表格 sticky 首列专用：--card 的 100% 不透明版，滑动时不透出下面滚过的文字 */
@@ -50,7 +50,7 @@ header p { color:var(--muted); margin:0 0 24px; }
    会与指示器错位）。 */
 nav { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:20px; position:relative; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:4px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 nav .nav-ind { position:absolute; top:4px; bottom:4px; border-radius:10px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:10px; padding:14px 20px; cursor:pointer; white-space:nowrap; }
+nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:10px; padding:6px 12px; cursor:pointer; white-space:nowrap; }
 nav button:hover { font-weight:600; }
 nav button.active { color:#fff; font-weight:600; }
 /* 二级导航：下划线（与一级滑动圆角分层，一重一轻，不与一级抢视觉）；
@@ -325,7 +325,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
 .slide-seg { position:relative; display:flex; gap:4px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; margin-top:6px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:4px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 .slide-seg::-webkit-scrollbar { display:none; }
 .slide-seg .slide-ind { position:absolute; top:4px; bottom:4px; border-radius:10px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-.slide-seg button { position:relative; z-index:1; flex:1 1 auto; background:transparent; border:none; color:var(--text); border-radius:10px; padding:14px 20px; cursor:pointer; font-size:14px; font-weight:400; white-space:nowrap; }
+.slide-seg button { position:relative; z-index:1; flex:1 1 auto; background:transparent; border:none; color:var(--text); border-radius:10px; padding:6px 12px; cursor:pointer; font-size:14px; font-weight:400; white-space:nowrap; }
 .slide-seg button:hover { font-weight:600; }
 .slide-seg button.slide-on { color:#fff; font-weight:600; }
 /* 滑动选择里自定义选项的第二行数值：选中时是白字半透明，未选是灰字 */
@@ -413,7 +413,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
   /* 手机端主导航一行横向滑动，不换行：按钮不收缩、不换行，滚动条隐藏，触摸滑动顺滑；桌面端不动。 */
   nav { margin-bottom:14px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; overscroll-behavior-x:contain; mask-image:linear-gradient(to right, black 92%, transparent); }
   nav::-webkit-scrollbar { display:none; }
-  nav button { padding:14px 20px; flex:none; white-space:nowrap; }
+  nav button { padding:6px 12px; flex:none; white-space:nowrap; }
   .card { padding:14px; margin-bottom:12px; }
   /* 手机端服务器卡片：自然高度，不固定、不内滚动（名称行、指标、
      卡片设置、操作按钮都在卡片内直接显示）。 */
@@ -434,7 +434,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
   .subtabs { overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; overscroll-behavior-x:contain; }
   .subtabs::-webkit-scrollbar { display:none; }
   .subtabs button { flex:none; padding:10px 14px; white-space:nowrap; }
-  .slide-seg button { padding:14px 20px; }
+  .slide-seg button { padding:6px 12px; }
   .btn { padding:10px 16px; }
   .seg button { padding:10px 16px; }
   .seg button.seg-on { padding:9px 15px; }

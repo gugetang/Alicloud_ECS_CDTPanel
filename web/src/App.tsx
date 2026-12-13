@@ -194,11 +194,11 @@ function ThemeIcon({ theme, size = 18 }: { theme: string; size?: number }) {
 // 主题风格：5 种配色（用户 2026-12-08 定，70% 不透明，只改按钮与边框，
 // 磨砂底色与亮/暗主题不变）；系统设置里“主题风格”滑动选择用。
 const ACCENTS = [
-  { id: "emerald", zh: "森之韵", en: "Emerald", gradient: "linear-gradient(135deg,#30451e,#53773a)" },
-  { id: "deepblue", zh: "深海谧", en: "Deep Blue", gradient: "linear-gradient(135deg,#1e3045,#3a5377)" },
-  { id: "crimson", zh: "绯红月", en: "Crimson", gradient: "linear-gradient(135deg,#451e1e,#773a3a)" },
-  { id: "warmsun", zh: "暖阳橘", en: "Warm Sun", gradient: "linear-gradient(135deg,#45301e,#77533a)" },
-  { id: "nebula", zh: "紫微星", en: "Nebula", gradient: "linear-gradient(135deg,#301e45,#533a77)" },
+  { id: "emerald", zh: "森之韵", en: "Emerald", gradient: "linear-gradient(135deg,rgba(76,175,80,0.35),rgba(76,175,80,0.7))" },
+  { id: "deepblue", zh: "深海谧", en: "Deep Blue", gradient: "linear-gradient(135deg,rgba(33,150,243,0.35),rgba(33,150,243,0.7))" },
+  { id: "warmsun", zh: "暖阳橘", en: "Warm Sun", gradient: "linear-gradient(135deg,rgba(255,152,0,0.35),rgba(255,152,0,0.7))" },
+  { id: "nebula", zh: "紫微星", en: "Nebula", gradient: "linear-gradient(135deg,rgba(156,39,176,0.35),rgba(156,39,176,0.7))" },
+  { id: "crimson", zh: "绯红月", en: "Crimson", gradient: "linear-gradient(135deg,rgba(244,67,54,0.35),rgba(244,67,54,0.7))" },
 ];
 
 // 消息铃铛图标（面板更新通知）：只有有更新时才显示。
