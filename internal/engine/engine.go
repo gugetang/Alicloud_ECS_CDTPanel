@@ -135,11 +135,11 @@ type DomainView struct {
 	// CurrentIP 只是面板数据库里记的上次同步值——它和真实 DNS 脱节时，
 	// 调度器过去永远发现不了，这正是 premium.kadi.eu.org 错指到 C
 	// 却无人察觉的原因：数据库和服务账号都写着 A，就再也不会触发同步。
-	LiveIP        string
-	LiveIPChecked bool
-	FallbackActive   bool
-	Enabled          bool
-	GroupID          *int64 // nil=默认分组；1 分组最多 1 域名
+	LiveIP         string
+	LiveIPChecked  bool
+	FallbackActive bool
+	Enabled        bool
+	GroupID        *int64 // nil=默认分组；1 分组最多 1 域名
 }
 
 // Config 是调度用的全局配置（对应 Python Config + from_settings）。
@@ -1205,6 +1205,18 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 
 		target := byID[targetID]
 		plan.Assignments[d.ID] = targetID
+		// Assignments 表示本轮结束后实际服务该域名的实例，调度器会
+		// 据此落库 current_account_id。未真正切换（未到切换时间/
+		// 差值不够/目标无法切 DNS）时必须改回当前实例，否则计划
+		// 目标会被误记为当前，下一轮再按 DNS 不一致静默同步，
+		// 绕过切换时间与通知（2026-12-13 Premium C→B 事件）。
+		keepCurrent := func() {
+			if current != nil {
+				plan.Assignments[d.ID] = current.ID
+			} else {
+				delete(plan.Assignments, d.ID)
+			}
+		}
 
 		// 恢复：之前在备用地址，现在有 VPS 了。
 		if d.FallbackActive {
@@ -1325,7 +1337,8 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 			}
 		}
 		if reason == "" {
-			continue // 差值不够，维持现状
+			keepCurrent()
+			continue // 差值不够/未到切换时间，维持现状
 		}
 
 		// 目标停机 → 先保活拉起；Running → 切 DNS；中间态有缓存 IP 也切。
@@ -1334,6 +1347,7 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 		case target.Status == "Stopped":
 			if blocked := keepaliveBlocked(target); blocked != "" {
 				recordKeepaliveSkip(plan, target, blocked)
+				keepCurrent()
 				continue
 			}
 			if !startedIDs[target.ID] {
@@ -1354,6 +1368,7 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 			}
 		case target.Status == "Running":
 			if target.PublicIP == "" {
+				keepCurrent()
 				continue
 			}
 			plan.Actions = append(plan.Actions, Action{
@@ -1364,6 +1379,7 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 			dnsQueued = true
 		default: // Starting / Pending 等中间态
 			if target.PublicIP == "" {
+				keepCurrent()
 				continue
 			}
 			plan.Actions = append(plan.Actions, Action{
@@ -1372,6 +1388,12 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 				Detail: fmt.Sprintf("%s → %s（%s，实例启动中）", d.Name, target.Name, reason),
 			})
 			dnsQueued = true
+		}
+
+		if !dnsQueued {
+			// 只拉起了目标、还没切 DNS：当前仍是旧实例，等目标
+			// Running 且有 IP 的那轮真正切换时再更新 Assignments。
+			keepCurrent()
 		}
 
 		if reason == "threshold_eviction" && current != nil {

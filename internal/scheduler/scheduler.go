@@ -853,6 +853,15 @@ func (s *Scheduler) RunOnce(dryRun, refresh, quiet, forceDynamic bool) (*RunResu
 		fallbackSet[id] = true
 	}
 	fallbackIP := strings.TrimSpace(settings["fallback_address"])
+	// 本轮真正执行了 DNS 切换的域名集合。Assignments 只是计划
+	// 目标时（未到切换时间/差值不够）绝不能落库为 current，
+	// 否则下一轮会按 DNS 不一致静默同步，绕过切换与通知。
+	dnsSwitchedIDs := map[int64]bool{}
+	for _, act := range plan.Actions {
+		if act.Kind == engine.ActionDNS && act.DomainID != nil {
+			dnsSwitchedIDs[*act.DomainID] = true
+		}
+	}
 	for _, d := range domains {
 		if dnsFailedIDs[d.ID] {
 			continue
@@ -869,7 +878,8 @@ func (s *Scheduler) RunOnce(dryRun, refresh, quiet, forceDynamic bool) (*RunResu
 			_, _ = db.UpdateDomain(d.ID, map[string]interface{}{
 				"fallback_active": active, "current_account_id": nil})
 		default:
-			if target, ok := plan.Assignments[d.ID]; ok && target != 0 {
+			if target, ok := plan.Assignments[d.ID]; ok && target != 0 &&
+				(dnsSwitchedIDs[d.ID] || (d.CurrentAccountID != nil && *d.CurrentAccountID == target)) {
 				ip := d.CurrentIP
 				for _, a := range accounts {
 					if a.ID == target && a.PublicIP != "" {

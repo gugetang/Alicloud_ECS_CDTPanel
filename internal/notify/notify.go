@@ -465,7 +465,11 @@ func (n *Notifier) sendToChannel(kind, title, detail, channel string, force bool
 	htmlText := html.EscapeString(text)
 	var htmlLines []string
 	for _, line := range strings.Split(htmlText, "\n") {
-		if i := strings.Index(line, " 已"); i > 0 {
+		i := strings.Index(line, " 已")
+		if i < 0 {
+			i = strings.Index(line, " 对比后")
+		}
+		if i > 0 {
 			start := 0
 			if j := strings.Index(line, "："); j >= 0 && j < i {
 				start = j + len("：")

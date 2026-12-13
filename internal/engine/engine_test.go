@@ -714,3 +714,50 @@ func TestConfigFromSettings(t *testing.T) {
 		t.Errorf("dynamic/check intervals = %d/%d, want 30/7", cfg.DynamicIntervalMinutes, cfg.CheckIntervalMinutes)
 	}
 }
+
+// 回归（2026-12-13 Premium C→B 静默切换）：动态模式未到切换时间时，
+// 即使候选 B 用量更低，Assignments 也必须保持当前 C——调度器按
+// Assignments 落库 current，写成 B 会在下一轮绕过切换时间静默同步
+// DNS 且通知误报「维持不变」。只在固定时间/阈值前 30s 对比、到点
+// 判断切换；非对比窗口不改目标。
+func TestDynamicNotDueKeepsCurrentAssignment(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SwitchMode = "dynamic"
+	cfg.DynamicIntervalMinutes = 120
+	anchor := utc(2026, 12, 13, 18, 39, 0)
+	now := utc(2026, 12, 13, 19, 44, 0)              // 未到 20:39 切换时间
+	cur := mkAccount(1, 10.34, "Running", "1.1.1.1") // C 用量反超
+	cand := mkAccount(2, 9.80, "Running", "1.1.1.2") // B 更低
+	dom := mkDomain(1, iptr(1), "1.1.1.1")
+	plan := PlanReconcile([]AccountView{cur, cand}, []DomainView{dom}, cfg, now,
+		PlanOptions{LastTimeSwitchAt: &anchor})
+	if plan.Assignments[1] != 1 {
+		t.Errorf("not due: assignment must stay current C=1, got %v", plan.Assignments)
+	}
+	if hasDNSAction(plan, 1, 2) {
+		t.Errorf("not due: must not switch DNS, actions=%+v", plan.Actions)
+	}
+	// 到切换时间：对比后切到 B，Assignments=B 且有 DNS 动作+通知。
+	due := utc(2026, 12, 13, 20, 39, 0)
+	plan2 := PlanReconcile([]AccountView{cur, cand}, []DomainView{dom}, cfg, due,
+		PlanOptions{LastTimeSwitchAt: &anchor})
+	if plan2.Assignments[1] != 2 || !hasDNSAction(plan2, 1, 2) {
+		t.Errorf("due: must switch to B=2, assignments=%v actions=%+v", plan2.Assignments, plan2.Actions)
+	}
+	// 到切换时间但当前仍最优：不切换通知，Assignments 保持当前。
+	curBest := mkAccount(1, 9.0, "Running", "1.1.1.1")
+	plan3 := PlanReconcile([]AccountView{curBest, cand}, []DomainView{dom}, cfg, due,
+		PlanOptions{LastTimeSwitchAt: &anchor})
+	if plan3.Assignments[1] != 1 || hasDNSAction(plan3, 1, 2) {
+		t.Errorf("due+current best: must keep C=1, assignments=%v actions=%+v", plan3.Assignments, plan3.Actions)
+	}
+	found := false
+	for _, n := range plan3.Notifications {
+		if strings.Contains(n.Body, "对比后仍为最优，维持不变") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("due+current best: expected no-switch notification, got %+v", plan3.Notifications)
+	}
+}
