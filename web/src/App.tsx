@@ -2061,6 +2061,14 @@ export default function App() {
   const [accent, setAccent] = useState<string>(() => {
     try { return localStorage.getItem("cdt-accent") || "deepblue"; } catch { return "deepblue"; }
   });
+  const [navFx, setNavFx] = useState<string>(() => {
+    try { return localStorage.getItem("cdt-navfx") || "scale"; } catch { return "scale"; }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.navfx = navFx;
+    try { localStorage.setItem("cdt-navfx", navFx); } catch { /* 忽略 */ }
+  }, [navFx]);
+
   useEffect(() => {
     document.documentElement.dataset.accent = accent;
     try { localStorage.setItem("cdt-accent", accent); } catch { /* 忽略 */ }
@@ -3244,12 +3252,12 @@ export default function App() {
           <div className="card"><h2>{t("主题设置")}</h2>
             <p className="muted">{t("页面外观，与页眉右上角的主题切换同步。")}</p>
             <div style={{ paddingLeft: "2em" }}>
-              <label className="lbl">{t("主题")}</label>
-              <Seg value={theme} options={[
-                { value: "system", label: t("跟随系统") },
-                { value: "light", label: t("亮色") },
-                { value: "dark", label: t("暗色") },
-              ]} onChange={(v) => setTheme(v)} />
+              <label className="lbl">{t("导航特效")}</label>
+              <Seg value={navFx} options={[
+                { value: "scale", label: t("放大回弹") },
+                { value: "gradient", label: t("渐变填充") },
+                { value: "shine", label: t("光泽扫过") },
+              ]} onChange={(v) => setNavFx(v)} />
               <label className="lbl" style={{ marginTop: 16 }}>{t("主题风格")}</label>
               <Seg value={accent} options={ACCENTS.map((a) => ({ value: a.id, label: lang === "zh" ? a.zh : a.en }))} onChange={(v) => setAccent(v)} />
             </div>

@@ -474,3 +474,9 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
   .header-icons.open .header-icon-label { display:inline; }
   .btn.header-more { display:inline-flex; }
 }
+
+/* 导航特效（站点设置可选）：scale 放大回弹 / gradient 渐变填充 / shine 光泽扫过 */
+html[data-navfx="gradient"] nav button.active { background:linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff)); }
+html[data-navfx="shine"] nav button { position:relative; overflow:hidden; }
+html[data-navfx="shine"] nav button.active::after { content:""; position:absolute; top:0; bottom:0; width:40%; left:-60%; background:linear-gradient(105deg, transparent, rgba(255,255,255,.55), transparent); animation:nav-shine 1.2s ease; }
+@keyframes nav-shine { to { left:120%; } }
