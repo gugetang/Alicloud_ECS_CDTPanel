@@ -48,9 +48,9 @@ header p { color:var(--muted); margin:0 0 24px; }
    不是全圆胶囊）；指示器是 70% 主题色填充，选中项白字加粗，未选是默认文字色。
    指示器滑动过渡 0.25s；按钮本身无边框，悬停只加粗、不放大（放大
    会与指示器错位）。 */
-nav { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:20px; position:relative; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:4px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
-nav .nav-ind { position:absolute; top:4px; bottom:4px; border-radius:10px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:10px; padding:6px 12px; cursor:pointer; white-space:nowrap; }
+nav { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:20px; position:relative; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:3px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
+nav .nav-ind { position:absolute; top:3px; bottom:3px; border-radius:8px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
+nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:8px; padding:6px 12px; cursor:pointer; white-space:nowrap; }
 nav button:hover { font-weight:600; }
 nav button.active { color:#fff; font-weight:600; }
 /* 二级导航：下划线（与一级滑动圆角分层，一重一轻，不与一级抢视觉）；
@@ -322,10 +322,10 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
    指示器是 70% 主题色填充，选中项白字加粗；容器是圆角矩形条，选项一行
    横排，超宽时横向滚动不换行（指示器按 offsetLeft/width 定位，换行会错位）。
    成员/域名选择网格与云端备份开关仍用旧 .seg 样式，不动。 */
-.slide-seg { position:relative; display:flex; gap:4px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; margin-top:6px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:4px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
+.slide-seg { position:relative; display:flex; gap:4px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; margin-top:6px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:3px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 .slide-seg::-webkit-scrollbar { display:none; }
-.slide-seg .slide-ind { position:absolute; top:4px; bottom:4px; border-radius:10px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-.slide-seg button { position:relative; z-index:1; flex:1 1 auto; background:transparent; border:none; color:var(--text); border-radius:10px; padding:6px 12px; cursor:pointer; font-size:14px; font-weight:400; white-space:nowrap; }
+.slide-seg .slide-ind { position:absolute; top:3px; bottom:3px; border-radius:8px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
+.slide-seg button { position:relative; z-index:1; flex:1 1 auto; background:transparent; border:none; color:var(--text); border-radius:8px; padding:6px 12px; cursor:pointer; font-size:14px; font-weight:400; white-space:nowrap; }
 .slide-seg button:hover { font-weight:600; }
 .slide-seg button.slide-on { color:#fff; font-weight:600; }
 /* 滑动选择里自定义选项的第二行数值：选中时是白字半透明，未选是灰字 */
