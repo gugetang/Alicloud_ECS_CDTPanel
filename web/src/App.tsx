@@ -2813,7 +2813,7 @@ export default function App() {
               </div>
             </div>
             <div className={`card dash-yellow${selectedDash === "traffic" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column", justifyContent: "center" }} onClick={() => setSelectedDash(selectedDash === "traffic" ? null : "traffic")}><h3>{t("本月流量")}</h3>
-              <div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b><span className="plain">/{fmtNum(totalQuota)} G{totalUsedPct != null ? ` (${totalUsedPct.toFixed(2)}%)` : ""}</span></div>
+              <div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b><span className="plain">/{fmtNum(totalQuota)} G</span></div>
             </div>
             <div className={`card dash-red${selectedDash === "cost" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "cost" ? null : "cost")}>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}><h3>{t("当前费用")}</h3>

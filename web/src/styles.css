@@ -50,9 +50,9 @@ header p { color:var(--muted); margin:0 0 24px; }
    会与指示器错位）。 */
 nav { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:20px; position:relative; }
 nav .nav-ind { display:none; }
-nav button { flex:1 1 auto; background:var(--card); color:var(--muted); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:16px; cursor:pointer; white-space:nowrap; }
-nav button:hover { font-weight:700; }
-nav button.active { color:var(--accent); border-color:var(--accent); font-weight:700; }
+nav button { flex:1 1 auto; background:var(--card2); color:#000; border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:16px; cursor:pointer; white-space:nowrap; transition:transform .2s cubic-bezier(.34,1.56,.64,1); }
+nav button:hover { transform:scale(1.05); }
+nav button.active { background:var(--accent); border-color:var(--accent); color:#000; font-weight:700; transform:scale(1.05); }
 /* 二级导航：下划线（与一级滑动圆角分层，一重一轻，不与一级抢视觉）；
    选中是主题色下划线 + 主题色加粗文字，未选是灰字；下划线 3px，
    未选也占 3px 透明底边，选中/未选高度一致，不抖动。 */
