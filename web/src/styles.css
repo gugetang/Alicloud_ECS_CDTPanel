@@ -463,7 +463,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
    面板里，平时只留一个 ⋮ 按钮；桌面端图标直接横排，⋮ 按钮隐藏。
    面板里的按钮是整行（图标 + 文字），点开子菜单（语言/主题/更新）
    时面板保持打开，子菜单浮在面板上。 */
-.header-more { display:none; }
+.btn.header-more { display:none; }
 .header-icon-label { display:none; }
 @media (max-width: 800px) {
   .header-top { position:relative; }
@@ -472,5 +472,5 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
   .header-icons.open .theme-menu { width:100%; }
   .header-icons.open .btn.theme-btn, .header-icons.open .btn.lang-btn { width:100%; min-height:36px; height:auto; padding:8px 10px; justify-content:flex-start; gap:10px; }
   .header-icons.open .header-icon-label { display:inline; }
-  .header-more { display:inline-flex; }
+  .btn.header-more { display:inline-flex; }
 }
