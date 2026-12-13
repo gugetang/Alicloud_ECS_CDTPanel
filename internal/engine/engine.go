@@ -1214,8 +1214,24 @@ func planSingle(accounts []AccountView, domains []DomainView, cfg Config, now ti
 			})
 		}
 
-		// --- 已是目标：只做保活 ---
+		// --- 已是目标：只做保活；到切换时间对比后不切换也通知 ---
 		if current != nil && current.ID == targetID {
+			if fixedDue || intervalDueFlag || dynamicDueFlag {
+				reason := "dynamic_switch"
+				if fixedDue {
+					reason = "fixed_time"
+					fixedTriggered = true
+				} else if intervalDueFlag {
+					reason = "interval_switch"
+					intervalTriggered = true
+				} else {
+					dynamicTriggered = true
+				}
+				plan.Notifications = append(plan.Notifications, Notification{
+					Event: "group_change", Title: "分组动态",
+					Body: fmt.Sprintf("组名：【%s】\n内容：%s 对比后仍为最优，维持不变\n动作：%s", groupName, current.Name, switchRuleText(reason, cfg.SwitchMode)),
+				})
+			}
 			if current.Status == "Stopped" && !startedIDs[current.ID] {
 				if blocked := keepaliveBlocked(*current); blocked != "" {
 					recordKeepaliveSkip(plan, *current, blocked)
@@ -1843,14 +1859,14 @@ func switchRuleText(reason, switchMode string) string {
 	}
 	mode := SwitchModeLabels[strings.ToLower(strings.TrimSpace(switchMode))]
 	if mode != "" && mode != rule {
-		return mode + "：" + rule
+		return mode + " " + rule
 	}
 	return rule
 }
 
 // GroupChangeBody 返回分组动态推送正文。
 func GroupChangeBody(groupName, currentName, targetName, reason, switchMode string) string {
-	return fmt.Sprintf("【%s】%s 已替换为 %s（%s）", groupName, currentName, targetName, switchRuleText(reason, switchMode))
+	return fmt.Sprintf("组名：【%s】\n内容：%s 已替换为 %s\n动作：%s", groupName, currentName, targetName, switchRuleText(reason, switchMode))
 }
 
 func briefErr(err error) string {

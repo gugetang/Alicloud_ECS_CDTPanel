@@ -1148,7 +1148,7 @@ func (s *Scheduler) loop() {
 		}
 		now := s.nowInTZ(settings)
 		safeRun("每日财报检查", func() { s.maybeSendDailyReport(settings, now) })
-		safeRun("面板更新通知检查", func() { s.maybeNotifyUpdate(settings) })
+		safeRun("面板更新通知检查", func() { s.maybeNotifyUpdateDone(settings); s.maybeNotifyUpdate(settings) })
 		if settings["scheduler_paused"] == "1" || refreshMinutes(settings) == 0 {
 			if !s.waitOrStop(DDNSCheckIntervalSeconds * time.Second) {
 				return
@@ -1187,6 +1187,38 @@ func (s *Scheduler) loop() {
 			return
 		}
 	}
+}
+
+// maybeNotifyUpdateDone pushes once when the running version changed
+// since last boot (i.e. an update finished and the panel restarted).
+func (s *Scheduler) maybeNotifyUpdateDone(settings map[string]string) bool {
+	if s.UpdateChecker == nil {
+		return false
+	}
+	st, err := s.UpdateChecker()
+	if err != nil || st.CurrentVersion == "" || st.CurrentVersion == "dev" {
+		return false
+	}
+	prev := db.GetFlag("last_running_version")
+	if prev == st.CurrentVersion {
+		return false
+	}
+	if prev == "" {
+		_ = db.SetFlag("last_running_version", st.CurrentVersion)
+		return false // first record, not an update
+	}
+	title := "面板更新完成"
+	body := fmt.Sprintf("已从 %s 更新到 %s。", prev, st.CurrentVersion)
+	n := s.notifier(settings)
+	sent := n.Send("update_available", title, body, false)
+	if len(sent) > 0 {
+		// Record only after a successful send, so a disabled toggle or
+		// a transient channel failure does not lose the notification.
+		_ = db.SetFlag("last_running_version", st.CurrentVersion)
+		_, _ = db.AddEvent("update_done", title, body, nil, nil, time.Now().Unix())
+		return true
+	}
+	return false
 }
 
 // maybeNotifyUpdate mirrors Python _maybe_notify_update: push once per

@@ -187,8 +187,12 @@ func accountBlock(a ReportAccount) (htmlLines, textLines []string) {
 		if r := a.usageRate(); r != nil {
 			pct = fmt.Sprintf(" (%.2f%%)", *r)
 		}
-		trafficHTML = fmt.Sprintf("📊 流量：<b>%s</b> G%s", used, pct)
-		trafficText = fmt.Sprintf("📊 流量：%s G%s", used, pct)
+		quota := ""
+		if a.QuotaGB != nil {
+			quota = fmt.Sprintf(" /%sG", strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", *a.QuotaGB), "0"), "."))
+		}
+		trafficHTML = fmt.Sprintf("📊 流量：<b>%s</b>%s%s", used, quota, pct)
+		trafficText = fmt.Sprintf("📊 流量：%s%s%s", used, quota, pct)
 	}
 	cost := FormatMoney(a.BillingMonthCost, firstNonEmpty(a.BillingCurrency, "USD"))
 	bal := FormatMoney(a.BillingBalance, firstNonEmpty(a.BillingBalanceCurrency, a.BillingCurrency, "USD"))
@@ -244,6 +248,9 @@ func FilterDailyReportAccounts(accounts []ReportAccount, settings map[string]str
 type reportBlock struct {
 	html []string
 	text []string
+	// totals marks the 合计统计 block appended to the last chunk; it is
+	// not an account and must not count toward ReportChunk.Accounts.
+	totals bool
 }
 
 func chunkLen(blocks []reportBlock, dateStr, title string) int {
@@ -264,7 +271,7 @@ func BuildDailyReport(accounts []ReportAccount, dateStr, siteName string) []Repo
 	var blocks []reportBlock
 	for _, a := range accounts {
 		h, t := accountBlock(a)
-		blocks = append(blocks, reportBlock{h, t})
+		blocks = append(blocks, reportBlock{html: h, text: t})
 	}
 	var chunks [][]reportBlock
 	var cur []reportBlock
@@ -292,6 +299,45 @@ func BuildDailyReport(accounts []ReportAccount, dateStr, siteName string) []Repo
 			ch = ch[len(take):]
 		}
 	}
+	// 合计统计：流量与金额（加粗已用流量/金额数字）
+	var totUsed, totQuota float64
+	costByCur := map[string]float64{}
+	var curOrder []string
+	for _, a := range accounts {
+		if a.TrafficUsedGB != nil {
+			totUsed += *a.TrafficUsedGB
+		}
+		if a.QuotaGB != nil {
+			totQuota += *a.QuotaGB
+		}
+		if a.BillingMonthCost != nil {
+			cur := a.BillingCurrency
+			if cur == "" {
+				cur = "USD"
+			}
+			if _, ok := costByCur[cur]; !ok {
+				curOrder = append(curOrder, cur)
+			}
+			costByCur[cur] += *a.BillingMonthCost
+		}
+	}
+	trimNum := func(v float64) string {
+		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", v), "0"), ".")
+	}
+	pct := 0.0
+	if totQuota > 0 {
+		pct = totUsed / totQuota * 100
+	}
+	var totHTML, totText []string
+	totHTML = append(totHTML, fmt.Sprintf("合计流量：<b>%s</b>/%sG(%.2f%%)", trimNum(totUsed), trimNum(totQuota), pct))
+	totText = append(totText, fmt.Sprintf("合计流量：%s/%sG(%.2f%%)", trimNum(totUsed), trimNum(totQuota), pct))
+	for _, cur := range curOrder {
+		totHTML = append(totHTML, fmt.Sprintf("合计金额：<b>%.2f</b>%s", costByCur[cur], cur))
+		totText = append(totText, fmt.Sprintf("合计金额：%.2f%s", costByCur[cur], cur))
+	}
+	if len(final) > 0 {
+		final[len(final)-1] = append(final[len(final)-1], reportBlock{html: totHTML, text: totText, totals: true})
+	}
 	total := len(final)
 	out := make([]ReportChunk, 0, total)
 	for i, ch := range final {
@@ -314,9 +360,15 @@ func BuildDailyReport(accounts []ReportAccount, dateStr, siteName string) []Repo
 		emailHTML := fmt.Sprintf(`<div style="font-size:16px;font-weight:700">%s</div>`+
 			`<div style="font-size:12px;color:#666">日期：%s%s</div>%s`,
 			html.EscapeString(title), html.EscapeString(dateStr), html.EscapeString(part), emailParts.String())
+		accountsInChunk := 0
+		for _, b := range ch {
+			if !b.totals {
+				accountsInChunk++
+			}
+		}
 		out = append(out, ReportChunk{
 			HTML: headerHTML + bodyHTML, Text: headerText + bodyText,
-			EmailHTML: emailHTML, Accounts: len(ch),
+			EmailHTML: emailHTML, Accounts: accountsInChunk,
 		})
 	}
 	return out
@@ -409,9 +461,37 @@ func (n *Notifier) sendToChannel(kind, title, detail, channel string, force bool
 		return nil
 	}
 	text := strings.TrimSpace(title + "\n" + detail)
+	// Telegram HTML：实例名称（行首“X 已…”）与原因加粗
+	htmlText := html.EscapeString(text)
+	var htmlLines []string
+	for _, line := range strings.Split(htmlText, "\n") {
+		if i := strings.Index(line, " 已"); i > 0 {
+			start := 0
+			if j := strings.Index(line, "："); j >= 0 && j < i {
+				start = j + len("：")
+			}
+			line = line[:start] + "<b>" + line[start:i] + "</b>" + line[i:]
+		}
+		if i := strings.Index(line, "已替换为 "); i >= 0 {
+			rest := line[i+len("已替换为 "):]
+			end := len(rest)
+			if j := strings.IndexAny(rest, "（ "); j >= 0 {
+				end = j
+			}
+			line = line[:i] + "已替换为 <b>" + rest[:end] + "</b>" + rest[end:]
+		}
+		if i := strings.Index(line, "动作："); i >= 0 {
+			line = line[:i] + "动作：<b>" + line[i+len("动作："):] + "</b>"
+		}
+		if i := strings.Index(line, "原因："); i >= 0 {
+			line = line[:i] + "原因：<b>" + line[i+len("原因："):] + "</b>"
+		}
+		htmlLines = append(htmlLines, line)
+	}
+	htmlText = strings.Join(htmlLines, "\n")
 	var sent []string
 	if (channel == "" || channel == "telegram") && n.Settings["telegram_enabled"] == "1" {
-		if ok, errDetail := n.telegram(text, ""); ok {
+		if ok, errDetail := n.telegram(htmlText, "HTML"); ok {
 			sent = append(sent, "telegram")
 		} else if errDetail != "" {
 			n.LastErrors["telegram"] = errDetail
