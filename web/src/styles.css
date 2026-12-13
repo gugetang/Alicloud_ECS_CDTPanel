@@ -8,17 +8,17 @@
    5 种主题风格（用户 2026-12-08 定）：绿/蓝/橙/紫/红，均为 70% 不透明，
    只用于按钮与边框（--accent），亮/暗主题底色与文字色不动、仍跟随系统。 */
 :root {
-  --accent:rgba(33,150,243,0.7); --green:#34A853; --red:#EA4335;
+  --accent:#3a5377; --accent-bg:#1e3045; --accent-border:#3a5377; --accent-text:#3a9bdd; --green:#34A853; --red:#EA4335;
   --dot-blue:#4285F4; --dot-green:#34A853; --dot-yellow:#FBBC04; --dot-red:#EA4335; --dot-gray:#9AA0A6;
 }
 /* 主题风格：5 种配色（70% 不透明，与 App.tsx 里 ACCENTS 一致），点卡片即切换，
    App.tsx 里 setAccent 写 <html data-accent>，只改 --accent（按钮与边框），
    磨砂底色与页面底色不变。:root 的蓝只作 JS 运行前的 fallback。 */
-html[data-accent="emerald"] { --accent:rgba(76,175,80,0.7); }
-html[data-accent="deepblue"] { --accent:rgba(33,150,243,0.7); }
-html[data-accent="warmsun"] { --accent:rgba(255,152,0,0.7); }
-html[data-accent="nebula"] { --accent:rgba(156,39,176,0.7); }
-html[data-accent="crimson"] { --accent:rgba(244,67,54,0.7); }
+html[data-accent="emerald"] { --accent:#53773a; --accent-bg:#30451e; --accent-border:#53773a; --accent-text:#87dd3a; }
+html[data-accent="deepblue"] { --accent:#3a5377; --accent-bg:#1e3045; --accent-border:#3a5377; --accent-text:#3a9bdd; }
+html[data-accent="warmsun"] { --accent:#77533a; --accent-bg:#45301e; --accent-border:#77533a; --accent-text:#dd873a; }
+html[data-accent="nebula"] { --accent:#533a77; --accent-bg:#301e45; --accent-border:#533a77; --accent-text:#9d5add; }
+html[data-accent="crimson"] { --accent:#773a3a; --accent-bg:#451e1e; --accent-border:#773a3a; --accent-text:#dd4a3a; }
 html[data-theme="dark"] {
   --bg:#0b1220; --card:rgba(71,85,105,0.5); --card2:rgba(71,85,105,0.5);
   /* 表格 sticky 首列专用：--card 的 100% 不透明版，滑动时不透出下面滚过的文字 */
@@ -50,7 +50,7 @@ header p { color:var(--muted); margin:0 0 24px; }
    会与指示器错位）。 */
 nav { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:20px; position:relative; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:4px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 nav .nav-ind { position:absolute; top:4px; bottom:4px; border-radius:10px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:10px; padding:9px 14px; cursor:pointer; white-space:nowrap; }
+nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:10px; padding:14px 20px; cursor:pointer; white-space:nowrap; }
 nav button:hover { font-weight:600; }
 nav button.active { color:#fff; font-weight:600; }
 /* 二级导航：下划线（与一级滑动圆角分层，一重一轻，不与一级抢视觉）；
@@ -70,7 +70,11 @@ nav button.active { color:#fff; font-weight:600; }
 .dash-overview { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:16px; margin-bottom:16px; }
 .dash-overview .card { margin-bottom:0; min-width:0; }
 /* 概览 4 张卡片的标题不加粗（h3 默认加粗，只改这 4 个，不动 .card h3 全局规则） */
-.dash-overview .card h3 { font-weight:400; }
+.dash-overview .card h3 { font-weight:400; font-size:14px; }
+.dash-overview .card { font-size:16px; }
+.dash-overview .big, .dash-overview .big small { font-size:16px; }
+.dash-overview .dash-red .big { font-weight:400; }
+.dash-overview .dash-red .big b { font-weight:700; }
 /* 运行概览卡片边框颜色：平时不变，悬停/点按/选中时边框变成本卡颜色；只改颜色，无发光、无渐变、无动画。 */
 .dash-overview .dash-blue:hover, .dash-overview .dash-blue:active, .dash-overview .dash-blue.selected { border-color:var(--dot-blue); }
 .dash-overview .dash-green:hover, .dash-overview .dash-green:active, .dash-overview .dash-green.selected { border-color:var(--dot-green); }
@@ -321,7 +325,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
 .slide-seg { position:relative; display:flex; gap:4px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; margin-top:6px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:4px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 .slide-seg::-webkit-scrollbar { display:none; }
 .slide-seg .slide-ind { position:absolute; top:4px; bottom:4px; border-radius:10px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-.slide-seg button { position:relative; z-index:1; flex:1 1 auto; background:transparent; border:none; color:var(--text); border-radius:10px; padding:9px 12px; cursor:pointer; font-size:14px; font-weight:400; white-space:nowrap; }
+.slide-seg button { position:relative; z-index:1; flex:1 1 auto; background:transparent; border:none; color:var(--text); border-radius:10px; padding:14px 20px; cursor:pointer; font-size:14px; font-weight:400; white-space:nowrap; }
 .slide-seg button:hover { font-weight:600; }
 .slide-seg button.slide-on { color:#fff; font-weight:600; }
 /* 滑动选择里自定义选项的第二行数值：选中时是白字半透明，未选是灰字 */
@@ -332,11 +336,13 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
 .view-toggle-list { border:2px solid var(--accent); padding:7px 9px; font-weight:600; color:var(--accent); }
 /* 状态圆点排序按钮：只留圆点（无框体、无文字，文字只放 title 悬停提示），
    点圆点把该组排前面，再点恢复默认顺序；选中时圆点外一圈主题色描边。 */
-.status-sort-dots { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
-.status-dot-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:none; border-radius:50%; background:transparent; cursor:pointer; transition:transform .15s ease; }
-.status-dot-btn .status-dot { width:12px; height:12px; border-radius:50%; display:inline-block; flex:none; }
-.status-dot-btn:hover { transform:scale(1.15); }
-.status-dot-btn.active { outline:2px solid var(--accent); outline-offset:1px; }
+.status-sort-dots { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.status-dot-btn { display:inline-flex; align-items:center; justify-content:center; width:40px; height:40px; padding:0; border:none; outline:none; border-radius:50%; background:transparent; cursor:pointer; transition:transform .2s cubic-bezier(.34,1.56,.64,1); }
+.status-dot-btn .status-dot { width:16px; height:16px; border-radius:50%; display:inline-block; flex:none; transition:transform .2s cubic-bezier(.34,1.56,.64,1); }
+.status-dot-btn:hover .status-dot { transform:scale(1.5); }
+.status-dot-btn:active .status-dot { transform:scale(1.25); }
+.status-dot-btn.active { outline:none; }
+.status-dot-btn.active .status-dot { transform:scale(1.4); }
 /* 按钮悬停放大：应用全局（主按钮 / Seg / 图标按钮 / OAuth / 主题卡片），
    悬停时整体放大 1.08 倍，过渡 0.15s；transform 只影响视觉，不推开其它元素；
    禁用按钮不放大。一级导航与二级导航、滑动选择不放大（放大
@@ -407,7 +413,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
   /* 手机端主导航一行横向滑动，不换行：按钮不收缩、不换行，滚动条隐藏，触摸滑动顺滑；桌面端不动。 */
   nav { margin-bottom:14px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; overscroll-behavior-x:contain; mask-image:linear-gradient(to right, black 92%, transparent); }
   nav::-webkit-scrollbar { display:none; }
-  nav button { padding:10px 14px; flex:none; white-space:nowrap; }
+  nav button { padding:14px 20px; flex:none; white-space:nowrap; }
   .card { padding:14px; margin-bottom:12px; }
   /* 手机端服务器卡片：自然高度，不固定、不内滚动（名称行、指标、
      卡片设置、操作按钮都在卡片内直接显示）。 */
@@ -428,7 +434,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
   .subtabs { overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; overscroll-behavior-x:contain; }
   .subtabs::-webkit-scrollbar { display:none; }
   .subtabs button { flex:none; padding:10px 14px; white-space:nowrap; }
-  .slide-seg button { padding:10px 12px; }
+  .slide-seg button { padding:14px 20px; }
   .btn { padding:10px 16px; }
   .seg button { padding:10px 16px; }
   .seg button.seg-on { padding:9px 15px; }

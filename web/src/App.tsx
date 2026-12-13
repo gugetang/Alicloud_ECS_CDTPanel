@@ -194,11 +194,11 @@ function ThemeIcon({ theme, size = 18 }: { theme: string; size?: number }) {
 // 主题风格：5 种配色（用户 2026-12-08 定，70% 不透明，只改按钮与边框，
 // 磨砂底色与亮/暗主题不变）；系统设置里“主题风格”滑动选择用。
 const ACCENTS = [
-  { id: "emerald", zh: "森之韵", en: "Emerald", gradient: "linear-gradient(135deg,rgba(76,175,80,0.35),rgba(76,175,80,0.7))" },
-  { id: "deepblue", zh: "深海谧", en: "Deep Blue", gradient: "linear-gradient(135deg,rgba(33,150,243,0.35),rgba(33,150,243,0.7))" },
-  { id: "warmsun", zh: "暖阳橘", en: "Warm Sun", gradient: "linear-gradient(135deg,rgba(255,152,0,0.35),rgba(255,152,0,0.7))" },
-  { id: "nebula", zh: "紫微星", en: "Nebula", gradient: "linear-gradient(135deg,rgba(156,39,176,0.35),rgba(156,39,176,0.7))" },
-  { id: "crimson", zh: "绯红月", en: "Crimson", gradient: "linear-gradient(135deg,rgba(244,67,54,0.35),rgba(244,67,54,0.7))" },
+  { id: "emerald", zh: "森之韵", en: "Emerald", gradient: "linear-gradient(135deg,#30451e,#53773a)" },
+  { id: "deepblue", zh: "深海谧", en: "Deep Blue", gradient: "linear-gradient(135deg,#1e3045,#3a5377)" },
+  { id: "crimson", zh: "绯红月", en: "Crimson", gradient: "linear-gradient(135deg,#451e1e,#773a3a)" },
+  { id: "warmsun", zh: "暖阳橘", en: "Warm Sun", gradient: "linear-gradient(135deg,#45301e,#77533a)" },
+  { id: "nebula", zh: "紫微星", en: "Nebula", gradient: "linear-gradient(135deg,#301e45,#533a77)" },
 ];
 
 // 消息铃铛图标（面板更新通知）：只有有更新时才显示。
@@ -2792,32 +2792,32 @@ export default function App() {
       {tab === "dash" && (
         <>
           <div className="dash-overview">
-            <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
-              <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
+            <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 16, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
+              <div style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
               <div style={{ marginTop: "auto", paddingTop: 8 }}>
-                <span style={{ color: "var(--accent)" }}>{t("API频率")}：{Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
+                <span style={{ color: "var(--accent)", fontSize: 14 }}>{t("API频率")}：{Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
               </div>
             </div>
-            <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
+            <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 16, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 8px", marginTop: 8 }}>
-                <div style={{ whiteSpace: "nowrap" }}>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
-                <div style={{ whiteSpace: "nowrap" }}>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>
-                <div style={{ whiteSpace: "nowrap" }}>{dotEl("gray")}{t("离队")} <b>{accounts.filter((a) => a.evicted || a.status_label === "离队").length}</b></div>
-                <div style={{ whiteSpace: "nowrap" }}>{dotEl("red")}{t("停机")} <b>{accounts.filter((a) => a.status_dot === "red" || a.status_dot === "red_pulse").length}</b></div>
+                <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
+                <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>
+                <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("gray")}{t("离队")} <b>{accounts.filter((a) => a.evicted || a.status_label === "离队").length}</b></div>
+                <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("red")}{t("停机")} <b>{accounts.filter((a) => a.status_dot === "red" || a.status_dot === "red_pulse").length}</b></div>
                 {accounts.some((a) => a.status_label === "未参与") && (
-                  <div style={{ whiteSpace: "nowrap" }}>{dotEl("gray")}{t("未参与")} <b>{accounts.filter((a) => a.status_label === "未参与").length}</b></div>
+                  <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("gray")}{t("未参与")} <b>{accounts.filter((a) => a.status_label === "未参与").length}</b></div>
                 )}
                 {accounts.some((a) => a.status_dot === "green_pulse") && (
-                  <div style={{ whiteSpace: "nowrap" }}>{dotEl("green_pulse")}{t("启动中")} <b>{accounts.filter((a) => a.status_dot === "green_pulse").length}</b></div>
+                  <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("green_pulse")}{t("启动中")} <b>{accounts.filter((a) => a.status_dot === "green_pulse").length}</b></div>
                 )}
               </div>
             </div>
             <div className={`card dash-yellow${selectedDash === "traffic" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column", justifyContent: "center" }} onClick={() => setSelectedDash(selectedDash === "traffic" ? null : "traffic")}><h3>{t("本月流量")}</h3>
-              <div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b> <span className="plain">/ {fmtNum(totalQuota)} G{totalUsedPct != null ? ` (${totalUsedPct.toFixed(2)}%)` : ""}</span></div>
+              <div className="big"><b>{fmtGb(status?.total_used_gb ?? 0)}</b><span className="plain">/{fmtNum(totalQuota)} G{totalUsedPct != null ? ` (${totalUsedPct.toFixed(2)}%)` : ""}</span></div>
             </div>
             <div className={`card dash-red${selectedDash === "cost" ? " selected" : ""}`} style={{ display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "cost" ? null : "cost")}>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}><h3>{t("当前费用")}</h3>
-              <div className="big">{costConverted ? `${costConverted.total.toFixed(2)} ${costConverted.cur}` : (Object.entries((status?.total_cost as Any) || {}).map(([c, v]) => `${fmtCost(v)} ${c}`).join(" / ") || "—")}</div>
+              <div className="big">{costConverted ? <><b>{costConverted.total.toFixed(2)}</b> {costConverted.cur}</> : (Object.entries((status?.total_cost as Any) || {}).map(([c, v], i) => <span key={c}>{i > 0 ? " / " : ""}<b>{fmtCost(v)}</b> {c}</span>) || "—")}</div>
               </div>
             </div>
           </div>
