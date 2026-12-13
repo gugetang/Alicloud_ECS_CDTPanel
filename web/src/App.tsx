@@ -2759,7 +2759,7 @@ export default function App() {
           </div>
           {/* 手机端右上角折叠：图标收进面板，只留一个 ⋮ 按钮（桌面端隐藏） */}
           <button className="btn ghost theme-btn header-more" aria-label={t("更多")} title={t("更多")} onClick={() => { setHeaderMenuOpen(!headerMenuOpen); setLangMenuOpen(false); setThemeMenuOpen(false); setUpdMenuOpen(false); }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="18" x2="20" y2="18" /></svg>
           </button>
           {headerMenuOpen && <div className="menu-backdrop" onClick={() => setHeaderMenuOpen(false)} />}
         </div>
@@ -2792,13 +2792,13 @@ export default function App() {
       {tab === "dash" && (
         <>
           <div className="dash-overview">
-            <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 16, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
-              <div style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
+            <div className={`card dash-blue${selectedDash === "total" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "total" ? null : "total")}><h3>{t("服务器总数")}</h3>
+              <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.2 }}>{accounts.length}</div>
               <div style={{ marginTop: "auto", paddingTop: 8 }}>
                 <span style={{ color: "var(--accent)", fontSize: 14 }}>{t("API频率")}：{Number((status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5) === 0 ? t("不刷新") : `${(status?.scheduler as Any)?.api_refresh_minutes ?? (status?.scheduler as Any)?.check_interval_minutes ?? 5} ${t("分钟")}`}</span>
               </div>
             </div>
-            <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 16, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
+            <div className={`card dash-green${selectedDash === "status" ? " selected" : ""}`} style={{ fontSize: 14, display: "flex", flexDirection: "column" }} onClick={() => setSelectedDash(selectedDash === "status" ? null : "status")}><h3>{t("服务器状态")}</h3>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 8px", marginTop: 8 }}>
                 <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("green")}{t("在线")} <b>{accounts.filter((a) => a.status_dot === "green").length}</b></div>
                 <div style={{ whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 4 }}>{dotEl("yellow")}{t("排队")} <b>{accounts.filter((a) => a.status_dot === "yellow").length}</b></div>

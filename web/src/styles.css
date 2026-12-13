@@ -48,11 +48,11 @@ header p { color:var(--muted); margin:0 0 24px; }
    不是全圆胶囊）；指示器是 70% 主题色填充，选中项白字加粗，未选是默认文字色。
    指示器滑动过渡 0.25s；按钮本身无边框，悬停只加粗、不放大（放大
    会与指示器错位）。 */
-nav { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:20px; position:relative; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:3px; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
-nav .nav-ind { position:absolute; top:3px; bottom:3px; border-radius:8px; background:var(--accent); transition:left .25s ease, width .25s ease; z-index:0; }
-nav button { position:relative; z-index:1; flex:1 1 auto; background:transparent; color:var(--text); border:none; border-radius:8px; padding:6px 12px; cursor:pointer; white-space:nowrap; }
-nav button:hover { font-weight:600; }
-nav button.active { color:#fff; font-weight:600; }
+nav { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:20px; position:relative; }
+nav .nav-ind { display:none; }
+nav button { flex:1 1 auto; background:var(--card); color:var(--muted); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:16px; cursor:pointer; white-space:nowrap; }
+nav button:hover { font-weight:700; }
+nav button.active { color:var(--accent); border-color:var(--accent); font-weight:700; }
 /* 二级导航：下划线（与一级滑动圆角分层，一重一轻，不与一级抢视觉）；
    选中是主题色下划线 + 主题色加粗文字，未选是灰字；下划线 3px，
    未选也占 3px 透明底边，选中/未选高度一致，不抖动。 */
@@ -71,8 +71,8 @@ nav button.active { color:#fff; font-weight:600; }
 .dash-overview .card { margin-bottom:0; min-width:0; }
 /* 概览 4 张卡片的标题不加粗（h3 默认加粗，只改这 4 个，不动 .card h3 全局规则） */
 .dash-overview .card h3 { font-weight:400; font-size:14px; }
-.dash-overview .card { font-size:16px; }
-.dash-overview .big, .dash-overview .big small { font-size:16px; }
+.dash-overview .card { font-size:14px; }
+.dash-overview .big, .dash-overview .big small { font-size:14px; }
 .dash-overview .dash-red .big { font-weight:400; }
 .dash-overview .dash-red .big b { font-weight:700; }
 /* 运行概览卡片边框颜色：平时不变，悬停/点按/选中时边框变成本卡颜色；只改颜色，无发光、无渐变、无动画。 */
@@ -257,7 +257,7 @@ footer { position:fixed; left:0; right:0; bottom:0; z-index:50; background:var(-
 /* 语言按钮只显示当前语言（中 或 En），用主题色高亮；点按钮开下拉菜单选语言 */
 .lang-on { color:var(--accent); }
 .menu-backdrop { position:fixed; inset:0; z-index:40; }
-.menu { position:absolute; right:0; top:calc(100% + 6px); z-index:41; min-width:180px; background:var(--card); backdrop-filter:blur(14px) saturate(1.2); border:1px solid var(--border); border-radius:12px; box-shadow:0 8px 24px rgba(0,0,0,.18); padding:6px; }
+.menu { position:absolute; right:0; top:calc(100% + 6px); z-index:41; min-width:180px; background:var(--bg); border:1px solid var(--border); border-radius:12px; box-shadow:0 8px 24px rgba(0,0,0,.18); padding:6px; }
 /* 更新弹窗是可拖动窗口：fixed 定位、位置由 JS 定，右对齐规则不适用。 */
 .upd-window { right:auto; }
 /* 下拉菜单右对齐会出屏幕左边缘时改左对齐（手机顶栏按钮换行到左边缘时）。 */
@@ -336,8 +336,8 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
 .view-toggle-list { border:2px solid var(--accent); padding:7px 9px; font-weight:600; color:var(--accent); }
 /* 状态圆点排序按钮：只留圆点（无框体、无文字，文字只放 title 悬停提示），
    点圆点把该组排前面，再点恢复默认顺序；选中时圆点外一圈主题色描边。 */
-.status-sort-dots { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-.status-dot-btn { display:inline-flex; align-items:center; justify-content:center; width:40px; height:40px; padding:0; border:none; outline:none; border-radius:50%; background:transparent; cursor:pointer; transition:transform .2s cubic-bezier(.34,1.56,.64,1); }
+.status-sort-dots { display:flex; gap:2px; align-items:center; flex-wrap:wrap; }
+.status-dot-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:none; outline:none; border-radius:50%; background:transparent; cursor:pointer; transition:transform .2s cubic-bezier(.34,1.56,.64,1); }
 .status-dot-btn .status-dot { width:16px; height:16px; border-radius:50%; display:inline-block; flex:none; transition:transform .2s cubic-bezier(.34,1.56,.64,1); }
 .status-dot-btn:hover .status-dot { transform:scale(1.5); }
 .status-dot-btn:active .status-dot { transform:scale(1.25); }
@@ -468,7 +468,7 @@ pre { background:var(--card2); border:1px solid var(--border); border-radius:8px
 @media (max-width: 800px) {
   .header-top { position:relative; }
   .header-icons { display:none; }
-  .header-icons.open { display:flex; position:absolute; right:0; top:calc(100% + 6px); z-index:60; flex-direction:column; align-items:stretch; flex-wrap:nowrap; gap:6px; min-width:200px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:6px; box-shadow:0 8px 24px rgba(0,0,0,.18); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
+  .header-icons.open { display:flex; position:absolute; right:0; top:calc(100% + 6px); z-index:60; flex-direction:column; align-items:stretch; flex-wrap:nowrap; gap:6px; min-width:200px; background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:6px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
   .header-icons.open .theme-menu { width:100%; }
   .header-icons.open .btn.theme-btn, .header-icons.open .btn.lang-btn { width:100%; min-height:36px; height:auto; padding:8px 10px; justify-content:flex-start; gap:10px; }
   .header-icons.open .header-icon-label { display:inline; }
